@@ -1,117 +1,114 @@
-//! Plain text output of the collected data. The interface comes on top of this.
-use exactop::Paths;
-use exactop::disk;
-use exactop::frame::{Cause, Frame};
-use exactop::sample::Sampler;
-use std::time::Duration;
+use exactop::canvas::Canvas;
+use exactop::collect::{Collector, Update, Wanted};
+use exactop::config::Config;
+use exactop::history::History;
+use exactop::term::Terminal;
+use exactop::ui::{Action, Ui, View};
+use exactop::{Paths, print};
+use std::io::{Write, stdout};
+use std::process::ExitCode;
+use std::time::Instant;
 
-fn gib(bytes: u64) -> String {
-    format!("{:.2}", bytes as f64 / f64::from(1 << 30))
+const USAGE: &str = "exactop shows what your computer is doing, with numbers that add up.
+
+  exactop                 start, press ? for help
+  exactop --theme NAME    start with this theme
+  exactop --themes        list all themes
+  exactop --print         print the numbers once as plain text
+  exactop --version";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut theme = None;
+    match words[..] {
+        [] => {}
+        ["--theme", name] => theme = Some(name),
+        ["--themes"] => {
+            println!("{}", Ui::new(Config::load(), None).theme_names().join("\n"));
+            return ExitCode::SUCCESS;
+        }
+        ["--print"] => {
+            print::once(Paths::default());
+            return ExitCode::SUCCESS;
+        }
+        ["--version" | "-V"] => {
+            println!("exactop {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        ["--help" | "-h"] => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    }
+    match run(theme) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("exactop: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
-fn main() {
-    let mut sampler = Sampler::new(Paths::default());
-    let before = sampler.take();
-    std::thread::sleep(Duration::from_secs(1));
-    let now = sampler.take();
-    let frame = Frame::between(&before, &now);
-    print(&frame, &disk::mounts(&sampler.paths));
-    println!("\nread in {:.1} ms, {} groups", now.took.as_secs_f64() * 1e3, now.groups.len());
-}
-
-fn print(frame: &Frame, mounts: &std::collections::BTreeMap<String, Vec<String>>) {
-    if let Some(m) = &frame.mem {
-        println!("RAM   {} GiB = used {} + cached {} + free {}", gib(m.total), gib(m.used), gib(m.cached), gib(m.free));
-        println!(
-            "      used = apps {} (closed ones {}) + zram {} + huge pages {} + kernel {} + unassigned {}",
-            gib(m.apps),
-            gib(frame.closed_used),
-            gib(m.zram),
-            gib(m.huge),
-            gib(m.kernel),
-            gib(m.unassigned)
-        );
-        println!("      swap {} of {} GiB, cache with an app {}", gib(m.swap_used), gib(m.swap_total), gib(m.cached_by_apps));
+fn run(theme: Option<&str>) -> std::io::Result<()> {
+    let mut ui = Ui::new(Config::load(), theme);
+    let terminal = Terminal::open()?;
+    let collector = Collector::start(Paths::default())?;
+    let true_color = std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit");
+    let mut history = History::default();
+    let mut live: Option<View> = None;
+    let mut frozen: Option<(View, Instant)> = None;
+    let mut wanted = Wanted::Nothing;
+    let mut shown: Option<Canvas> = None;
+    let mut drawn = Instant::now();
+    loop {
+        let keys = terminal.wait(collector.fd(), 250);
+        if terminal.ended() {
+            return Ok(());
+        }
+        let mut new = !keys.is_empty();
+        for key in keys {
+            let view = frozen.as_ref().map(|f| &f.0).or(live.as_ref());
+            match ui.key(key, view) {
+                Action::Nothing => {}
+                Action::Quit => return Ok(()),
+                Action::Freeze => frozen = if frozen.is_some() { None } else { live.clone().map(|v| (v, Instant::now())) },
+            }
+        }
+        if ui.wanted() != wanted {
+            wanted = ui.wanted();
+            collector.want(wanted.clone());
+        }
+        for update in collector.updates() {
+            new = true;
+            match update {
+                Update::Frame(frame, places) => {
+                    history.add(&frame);
+                    let processes = live.take().and_then(|v| v.processes);
+                    live = Some(View { frame: *frame, history: history.clone(), processes, places, taken: Instant::now() });
+                }
+                Update::Processes(of, list) => {
+                    if let Some(view) = &mut live {
+                        view.processes = Some((of, list));
+                    }
+                }
+            }
+        }
+        let size = terminal.size();
+        let resized = shown.as_ref().is_none_or(|s| (s.w, s.h) != size);
+        // Once a second even without news, so that a standstill gets noticed.
+        if new || resized || drawn.elapsed().as_millis() >= 1000 {
+            let view = frozen.as_ref().map(|f| &f.0).or(live.as_ref());
+            let canvas = ui.draw(view, frozen.as_ref().map(|f| f.1.elapsed()), size.0, size.1);
+            let mut out = stdout().lock();
+            out.write_all(canvas.changes(shown.as_ref(), true_color).as_bytes())?;
+            out.flush()?;
+            shown = Some(canvas);
+            drawn = Instant::now();
+        }
     }
-    let threads = frame.cpu.threads().max(1) as f64;
-    println!(
-        "CPU   {:.1}% of {} cores, {} threads: kernel {:.1}%, closed apps {:.1}%, {} W",
-        100.0 * frame.cpu.busy / threads,
-        frame.cpu.cores.len(),
-        threads,
-        100.0 * frame.cpu.by_kernel / threads,
-        100.0 * frame.cpu.by_closed / threads,
-        frame.cpu.watts.map_or("—".into(), |w| format!("{w:.0}"))
-    );
-    for (i, core) in frame.cpu.cores.iter().enumerate() {
-        let load: Vec<String> = core.threads.iter().map(|t| format!("{:3.0}%", t * 100.0)).collect();
-        print!("  {} {} {:>4} MHz{}", i + 1, load.join(" "), core.mhz.unwrap_or(0), if i % 4 == 3 { "\n" } else { " |" });
-    }
-    println!(
-        "check {:.1}% of the RAM in use has an owner, the two CPU totals differ by {:.2}%",
-        frame.check.ram_assigned, frame.check.cpu_gap
-    );
-    for g in &frame.gpus {
-        let owned: u64 = g.vram_by_pid.values().sum();
-        println!(
-            "GPU   {} {}% {}°C {:.0} W fans {:?}, VRAM {} of {} GiB + {} reserved, {} without an app",
-            g.name,
-            g.percent.unwrap_or(0),
-            g.celsius.unwrap_or(0),
-            g.watts.unwrap_or(0.0),
-            g.fans,
-            gib(g.vram_used.unwrap_or(0)),
-            gib(g.vram_total.unwrap_or(0)),
-            gib(g.vram_reserved.unwrap_or(0)),
-            gib(g.vram_used.unwrap_or(0).saturating_sub(owned))
-        );
-    }
-    let temps: Vec<String> =
-        frame.temperatures.iter().filter(|t| t.known).map(|t| format!("{} {:.0}°", t.name, t.celsius)).collect();
-    let fans: Vec<String> = frame.fans.iter().map(|f| format!("{} {}", f.name, f.rpm)).collect();
-    println!("TEMP  {}\nFANS  {}", temps.join(", "), fans.join(", "));
-    for d in &frame.disks {
-        let r = d.rate.unwrap_or_default();
-        let who = d.causes.first().filter(|c| c.1.sum() > 1e4).map_or("idle".to_string(), |(cause, _)| match cause {
-            Cause::App(i) => frame.apps[*i].name.clone(),
-            Cause::Together(name) => name.clone(),
-            Cause::Closed => "closed apps".into(),
-            Cause::Unassigned => "unassigned".into(),
-        });
-        let place = mounts.get(&d.name).and_then(|m| m.first()).map_or("", |m| m);
-        println!(
-            "DISK  {:8} {:22} {:18} read {:7.1} write {:7.1} MB/s busy {:3.0}% {:>4} {}",
-            d.name,
-            d.model.as_deref().unwrap_or(""),
-            place,
-            r.read / 1e6,
-            r.write / 1e6,
-            d.busy.unwrap_or(0.0),
-            d.celsius.map_or("—".into(), |c| format!("{c:.0}°")),
-            who
-        );
-    }
-    println!(
-        "\n{:30} {:>7} {:>7} {:>7} {:>7} {:>5} {:>6} {:>7} {:>7}",
-        "APP", "used", "cached", "swap", "CPU%", "GPU~", "VRAM", "read", "write"
-    );
-    let mut apps: Vec<_> = frame.apps.iter().collect();
-    apps.sort_by_key(|a| std::cmp::Reverse(a.used));
-    for a in apps.iter().take(24) {
-        let io = a.traffic();
-        let rate = |v: Option<f64>| v.map_or("—".to_string(), |v| format!("{:.1}", v / 1e6));
-        println!(
-            "{:30} {:>7} {:>7} {:>7} {:7.1} {:5.0} {:>6} {:>7} {:>7}",
-            a.name.chars().take(30).collect::<String>(),
-            gib(a.used),
-            gib(a.cached),
-            a.swap.map_or("—".into(), gib),
-            100.0 * a.cpu / threads,
-            a.gpu,
-            gib(a.vram),
-            rate(io.map(|i| i.read)),
-            rate(io.map(|i| i.write))
-        );
-    }
-    println!("{} more apps", apps.len().saturating_sub(24));
 }

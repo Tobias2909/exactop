@@ -7,9 +7,9 @@ pub struct Process {
     pub pid: i32,
     pub stat: Timed<PidStat>,
     pub uid: u32,
-    /// Memory of its own and shared memory. Shared memory counts in every process using it.
+    /// Memory that belongs to this process, without anything shared.
     pub used: u64,
-    /// Mapped file contents, which are cache.
+    /// Mapped file contents, which are cache. Files used by several processes count in each.
     pub cached: u64,
     pub swap: u64,
     /// Only for processes of the same user.
@@ -33,7 +33,7 @@ pub fn read(paths: &Paths, pid: i32) -> Option<Process> {
     Some(Process {
         pid,
         uid: get("Uid") as u32,
-        used: get("RssAnon") + get("RssShmem"),
+        used: get("RssAnon"),
         cached: get("RssFile"),
         swap: get("VmSwap"),
         io,

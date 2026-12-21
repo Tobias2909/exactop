@@ -270,13 +270,9 @@ impl Frame {
                     self.apps[*i].vram += bytes;
                 }
             }
-            // The samples of the programs do not cover the same moments as the total. If
-            // they add up to more, they are scaled down to it.
-            let sum: u32 = gpu.percent_by_pid.values().sum();
-            let scale = gpu.percent.filter(|p| sum > *p).map_or(1.0, |p| p as f64 / sum as f64);
-            for (pid, percent) in &gpu.percent_by_pid {
+            for pid in gpu.percent_by_pid.keys() {
                 if let Some(i) = owner.get(pid) {
-                    self.apps[*i].gpu += *percent as f64 * scale;
+                    self.apps[*i].gpu += gpu.percent_of(*pid);
                 }
             }
         }

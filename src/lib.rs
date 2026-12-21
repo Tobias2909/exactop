@@ -3,16 +3,24 @@
 //! Two rules shape this code: every total is split completely, and a value that
 //! could not be read is `None`, never an old number.
 pub mod apps;
+pub mod canvas;
 pub mod cgroup;
+pub mod collect;
+pub mod config;
 pub mod cpu;
 pub mod disk;
 pub mod frame;
 pub mod gpu;
+pub mod history;
 pub mod mem;
 pub mod parse;
+pub mod print;
 pub mod process;
 pub mod sample;
 pub mod sensors;
+pub mod term;
+pub mod theme;
+pub mod ui;
 
 use std::path::PathBuf;
 use std::time::Instant;

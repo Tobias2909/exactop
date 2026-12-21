@@ -23,6 +23,16 @@ pub struct Gpu {
     pub percent_by_pid: HashMap<i32, u32>,
 }
 
+impl Gpu {
+    /// The samples of the programs do not cover the same moments as the total. If they add
+    /// up to more, they are scaled down to it.
+    pub fn percent_of(&self, pid: i32) -> f64 {
+        let sum: u32 = self.percent_by_pid.values().sum();
+        let scale = self.percent.filter(|p| sum > *p).map_or(1.0, |p| f64::from(p) / f64::from(sum));
+        self.percent_by_pid.get(&pid).map_or(0.0, |p| f64::from(*p) * scale)
+    }
+}
+
 type Device = *mut c_void;
 
 #[repr(C)]
