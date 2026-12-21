@@ -1,0 +1,183 @@
+//! Splits the whole RAM into parts that add up to its total.
+use crate::Paths;
+use crate::parse;
+use std::fs;
+
+/// System wide values, all in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MemInfo {
+    pub total: u64,
+    pub free: u64,
+    /// File contents that can be dropped, without shared memory.
+    pub cached: u64,
+    pub anon: u64,
+    pub shared: u64,
+    /// Swapped pages that are also still in RAM.
+    pub swap_cached: u64,
+    /// Anonymous, shared and swap cache pages as the kernel lists them.
+    pub anon_lists: u64,
+    /// Slab, kernel stacks, page tables, per-CPU data and other kernel allocations.
+    pub kernel: u64,
+    /// Free pages each CPU keeps at hand. The kernel does not count them as free.
+    pub reserve: u64,
+    pub huge: u64,
+    /// RAM used by compressed memory: zram and zswap.
+    pub compressed: u64,
+    /// The part of it that belongs to zram. zswap is charged to the apps.
+    pub zram: u64,
+    pub swap_total: u64,
+    pub swap_free: u64,
+}
+
+impl MemInfo {
+    pub fn read(paths: &Paths) -> Option<Self> {
+        let zram = zram(paths);
+        let vmstat = parse::read(paths.proc.join("vmstat")).unwrap_or_default();
+        let info = Self::parse(&parse::read(paths.proc.join("meminfo"))?, &vmstat, zram)?;
+        let zones = parse::read(paths.proc.join("zoneinfo")).unwrap_or_default();
+        Some(MemInfo { reserve: reserve(&zones), ..info })
+    }
+
+    pub fn parse(meminfo: &str, vmstat: &str, zram: u64) -> Option<Self> {
+        let get = |key| parse::value(meminfo, key);
+        let or0 = |key| get(key).unwrap_or(0);
+        let shared = or0("Shmem");
+        let compressed = parse::value(vmstat, "nr_zspages").map_or(zram, |pages| pages * 4096).max(zram);
+        Some(MemInfo {
+            total: get("MemTotal")?,
+            free: get("MemFree")?,
+            cached: (get("Cached")? + or0("Buffers")).saturating_sub(shared),
+            anon: get("AnonPages")?,
+            shared,
+            swap_cached: or0("SwapCached"),
+            anon_lists: or0("Active(anon)") + or0("Inactive(anon)"),
+            // Kernel stacks are part of VmallocUsed.
+            kernel: ["Slab", "PageTables", "SecPageTables", "Percpu"].iter().map(|k| or0(k)).sum::<u64>()
+                + or0("VmallocUsed").max(or0("KernelStack")),
+            reserve: 0,
+            huge: or0("Hugetlb"),
+            compressed,
+            zram,
+            swap_total: or0("SwapTotal"),
+            swap_free: or0("SwapFree"),
+        })
+    }
+}
+
+fn reserve(zoneinfo: &str) -> u64 {
+    zoneinfo.lines().filter_map(|l| l.trim_start().strip_prefix("count:")?.trim().parse::<u64>().ok()).sum::<u64>() * 4096
+}
+
+fn zram(paths: &Paths) -> u64 {
+    fs::read_dir(paths.sys.join("block"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("zram"))
+        .filter_map(|e| parse::read(e.path().join("mm_stat"))?.split_ascii_whitespace().nth(2)?.parse::<u64>().ok())
+        .sum()
+}
+
+/// `used + cached + free` is always exactly `total`, and `apps + zram + huge + kernel +
+/// unassigned` is always exactly `used`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Memory {
+    pub total: u64,
+    pub free: u64,
+    pub cached: u64,
+    pub used: u64,
+    /// Sum of all apps, including what closed apps left behind.
+    pub apps: u64,
+    pub zram: u64,
+    pub huge: u64,
+    pub kernel: u64,
+    /// RAM the kernel gives no owner for, usually allocated by drivers.
+    pub unassigned: u64,
+    pub cached_by_apps: u64,
+    pub swap_total: u64,
+    pub swap_used: u64,
+}
+
+pub fn balance(info: &MemInfo, apps: u64, cached_by_apps: u64) -> Memory {
+    let cached = info.cached.min(info.total.saturating_sub(info.free));
+    let used = info.total.saturating_sub(info.free + cached);
+    // Pages in the swap cache that no app maps any more are only on the kernel's lists.
+    let unmapped = info.anon_lists.saturating_sub(info.anon + info.shared).min(info.swap_cached);
+    let named = info.anon + info.shared + unmapped + info.kernel + info.reserve + info.compressed + info.huge;
+    let unassigned = used.saturating_sub(named);
+    let fixed = info.zram + info.huge + unassigned;
+    // Reading takes a few milliseconds, in which apps can grow past the total read before.
+    let apps = apps.min(used.saturating_sub(fixed));
+    Memory {
+        total: info.total,
+        free: info.free,
+        cached,
+        used,
+        apps,
+        zram: info.zram.min(used),
+        huge: info.huge,
+        kernel: used.saturating_sub(fixed + apps),
+        unassigned,
+        cached_by_apps: cached_by_apps.min(cached),
+        swap_total: info.swap_total,
+        swap_used: info.swap_total.saturating_sub(info.swap_free),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info() -> MemInfo {
+        MemInfo {
+            total: 1000,
+            free: 100,
+            cached: 300,
+            anon: 250,
+            shared: 20,
+            swap_cached: 15,
+            anon_lists: 280,
+            kernel: 50,
+            reserve: 10,
+            huge: 0,
+            compressed: 90,
+            zram: 90,
+            swap_total: 500,
+            swap_free: 200,
+        }
+    }
+
+    #[test]
+    fn everything_adds_up() {
+        let m = balance(&info(), 300, 280);
+        assert_eq!(m.used + m.cached + m.free, m.total);
+        assert_eq!(m.apps + m.zram + m.huge + m.kernel + m.unassigned, m.used);
+        // 250 + 20 + 10 (swap cache no app maps) + 60 + 90 = 430 of 600 are named.
+        assert_eq!(m.unassigned, 170);
+        assert_eq!(m.apps, 300);
+        assert_eq!(m.kernel, 40);
+        assert_eq!(m.swap_used, 300);
+    }
+
+    #[test]
+    fn still_adds_up_when_apps_grow_while_reading() {
+        let m = balance(&info(), 5000, 5000);
+        assert_eq!(m.apps + m.zram + m.huge + m.kernel + m.unassigned, m.used);
+        assert_eq!(m.cached_by_apps, m.cached);
+    }
+
+    #[test]
+    fn free_pages_of_each_cpu_are_counted() {
+        let zones = "Node 0, zone Normal\n  pagesets\n    cpu: 0\n              count:    3\n              high:     9\n    cpu: 1\n              count:    2\n";
+        assert_eq!(reserve(zones), 5 * 4096);
+    }
+
+    #[test]
+    fn shared_memory_is_not_cache() {
+        let text = "MemTotal: 100 kB\nMemFree: 10 kB\nCached: 50 kB\nBuffers: 5 kB\nShmem: 20 kB\nAnonPages: 7 kB\n";
+        let m = MemInfo::parse(text, "nr_zspages 2\n", 0).unwrap();
+        assert_eq!(m.cached, 35 * 1024);
+        assert_eq!(m.compressed, 8192);
+        assert!(MemInfo::parse("MemTotal: 1 kB\n", "", 0).is_none());
+    }
+}
