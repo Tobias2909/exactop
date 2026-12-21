@@ -1,0 +1,38 @@
+# exactop: design
+
+A Linux system monitor for the terminal whose numbers add up. The name is "exact" and "top" sharing the t.
+
+## The two rules above all others
+
+1. **Accurate.** Never show old or wrong data. Every total is split completely; what has no owner is shown as "unassigned".
+2. **Readable at a glance.** Pleasing to look at, instantly understood, everything on one screen.
+
+exactop is a lightweight monitor. It only reads: it never loads kernel modules, never switches kernel features on and never touches the hardware.
+
+## Decided
+
+- Terminal app, written in Rust.
+- Apps first (one cgroup each), an app opens into its processes. A key switches to a flat process list.
+- Every app has two memory numbers, with the usual names: **used** (memory the app itself occupies) and **cached** (file contents the kernel keeps in RAM for it and can drop). A memory-mapped model file is cached. zram is shown separately, because the compressed swap also takes RAM.
+- Honesty: estimates carry a `~`, missing or outdated values show `—`, the sums are checked on every refresh and the result is shown. Tests create a known load (1 GiB, one full core, 300 MiB written) and compare.
+- 1 s base refresh; each source may have its own interval.
+- A freeze key for the whole screen.
+- Designed for 223x57 characters, usable down to about 120x35. Graphs shrink before numbers disappear.
+- One color per app everywhere, but color is never the only clue: names stand next to what they describe.
+- Layout: the "cockpit", panels for memory, CPU, GPU, temperatures with fans, and disks above one app list.
+- A small root service may add details a normal user cannot read. Every total is correct without it.
+- License: MIT.
+- First version: RAM, swap/zram, CPU, NVIDIA GPU and VRAM, disks (read, write, busy, and which app causes it), temperatures. Later: network, AMD/Intel.
+
+## Sources
+
+| Data | Source | Notes |
+|---|---|---|
+| App memory | cgroup `memory.current`, `memory.stat` | Anonymous memory over all cgroups matched the kernel total exactly. `memory.stat` can lag > 2 s on changes around 1 MiB, `memory.current` does not. |
+| App CPU | cgroup `cpu.stat` | Catches short-lived processes, which polling `/proc` misses. Take the total from the same source, or the sums differ by about a point. |
+| App disk traffic | cgroup `io.stat` | Per disk. 300 MiB written and read were assigned exactly. |
+| Disk totals, busy | `/sys/block/*/stat` | Read it at the same instant as `io.stat`: a small gap already made one app show more traffic than its whole disk (247 against 239 MB/s). |
+| Process shared memory | `smaps_rollup` | About 0.8 s for all processes; other users' processes need root. |
+| GPU, VRAM | NVML | GPU % per process is a sampled estimate. About 1 to 1.4 GiB VRAM has no owner. |
+| Temperatures | hwmon, NVML | SATA disks only have one if the system already loaded `drivetemp`. exactop does not load it and shows `—`. |
+| Fans | hwmon, NVML | Speed per fan. Boards often give no names, only numbers. |
