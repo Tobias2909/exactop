@@ -328,13 +328,7 @@ impl Ui {
         };
         let mut ranked: Vec<(f64, &str)> = f.apps.iter().map(|a| (score(a), a.key.as_str())).collect();
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(b.1)));
-        self.colors.retain(|key, _| ranked.iter().take(11).any(|(_, k)| k == key));
-        for (_, key) in ranked.iter().take(7) {
-            let free = (0..7).find(|slot| !self.colors.values().any(|s| s == slot));
-            if let (Some(slot), false) = (free, self.colors.contains_key(*key)) {
-                self.colors.insert((*key).to_string(), slot);
-            }
-        }
+        share_colors(&mut self.colors, &ranked);
     }
 
     pub fn draw(&mut self, view: Option<&View>, frozen: Option<Duration>, w: i32, h: i32) -> Canvas {
@@ -688,6 +682,27 @@ impl Ui {
     }
 }
 
+/// `ranked` has the most noticeable app first.
+fn share_colors(colors: &mut HashMap<String, usize>, ranked: &[(f64, &str)]) {
+    colors.retain(|key, _| ranked.iter().take(11).any(|(_, k)| k == key));
+    let score = |key: &String| ranked.iter().find(|(_, k)| k == key).map_or(0.0, |r| r.0);
+    for (value, key) in ranked.iter().take(7) {
+        if colors.contains_key(*key) {
+            continue;
+        }
+        let free = (0..7).find(|slot| !colors.values().any(|s| s == slot));
+        // With all of them taken the least noticeable app has to give its color away, but not
+        // to one that is hardly more noticeable, or the two would change places all the time.
+        let slot = free.or_else(|| {
+            let last = colors.keys().min_by(|a, b| score(a).total_cmp(&score(b)))?.clone();
+            if score(&last) * 1.3 < *value { colors.remove(&last) } else { None }
+        });
+        if let Some(slot) = slot {
+            colors.insert((*key).to_string(), slot);
+        }
+    }
+}
+
 /// Everything but the list. Returns the line below.
 fn top_panels(c: &mut Canvas, x: &Context) -> i32 {
     let (w, h) = (c.w, c.h);
@@ -776,5 +791,33 @@ fn help(c: &mut Canvas, t: &Theme) {
         }
         c.put(x + 3, line, name, t.main[0], true);
         c.put(x + 21, line, text, t.text, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_new_app_always_gets_a_color() {
+        let mut colors = HashMap::new();
+        let old = [(0.09, "a"), (0.08, "b"), (0.07, "c"), (0.06, "d"), (0.05, "e"), (0.04, "f"), (0.03, "g"), (0.02, "h")];
+        share_colors(&mut colors, &old);
+        assert_eq!(colors.len(), 7);
+        let before = colors.clone();
+        // Two that are about equal do not take the color from each other.
+        let mut close = old;
+        (close[6], close[7]) = ((0.031, "h"), (0.03, "g"));
+        share_colors(&mut colors, &close);
+        assert_eq!(colors, before);
+        // A game with many GiB starts while all seven colors are taken.
+        let mut new = vec![(0.6, "game")];
+        new.extend(old);
+        share_colors(&mut colors, &new);
+        assert!(colors.contains_key("game"), "the largest app is hidden in \"other apps\"");
+        // It has the color of the smallest one, all others keep theirs.
+        assert_eq!(colors.len(), 7);
+        assert!(!colors.contains_key("g"));
+        assert!("abcdef".chars().all(|k| colors.get(&k.to_string()) == before.get(&k.to_string())));
     }
 }
