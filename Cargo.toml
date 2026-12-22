@@ -2,6 +2,7 @@
 name = "exactop"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 license = "MIT"
 description = "A Linux system monitor for the terminal whose numbers add up"
 

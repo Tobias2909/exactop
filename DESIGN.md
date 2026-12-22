@@ -31,6 +31,7 @@ exactop is a lightweight monitor. It only reads: it never loads kernel modules, 
 - Every color comes from a theme (`themes/*.theme`). Built in: Neon (the default), Sunset Drive, Ocean, Forest, Classic Color (neutral gray, every kind of hardware has its own color, also in the list) and Paper (black on white with a high contrast: text at least 7:1, everything else that matters at least 4.5:1). `t` switches and remembers the choice, own files go to `~/.config/exactop/themes/`. No color is written into the drawing code. A test checks the contrast of every theme.
 - Opening an app replaces the list with its processes and larger graphs, the panels on top stay. Esc goes back.
 - License: MIT.
+- The pictures in the README come from `examples/demo.rs`, which draws invented programs whose sums add up.
 - First version: RAM, swap/zram, CPU, NVIDIA and AMD GPU and VRAM, disks (read, write, busy, and which app causes it), temperatures. Later maybe: network, Intel GPUs.
 - With several graphics cards the one with the most video memory is shown, because loads of different cards cannot be added up. Temperatures and fans of all cards are listed.
 

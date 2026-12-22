@@ -1,0 +1,111 @@
+# exactop
+
+A hardware monitor for the Linux terminal whose numbers add up. It shows what
+your computer is doing right now and which program is behind it, on one screen.
+When 18.7 GiB of memory are in use, the lines below add up to exactly
+18.7 GiB, and the same goes for the processor, the graphics card and every
+disk.
+
+I made exactop mainly for my own use, because I wanted to know what fills my
+memory and could never get the numbers of other monitors to match. It is shared
+as it is, in case it helps someone else.
+
+![exactop with memory, CPU, GPU, temperatures, fans, disks and the list of apps](docs/overview.png)
+
+*Everything on one screen. The programs in these pictures are invented.*
+
+## Features
+
+* **Apps instead of hundreds of processes.** All processes of an app are one
+  line, with every large program it started below it
+* **Memory split completely** into what each app uses, what it only keeps
+  cached, compressed swap, the kernel and what closed programs left behind.
+  Whatever has no owner is shown as unassigned and never hidden
+* **CPU** with both threads of every core, clock, temperature and power
+* **GPU and VRAM** split by app, for NVIDIA and AMD
+* **Disks** with reading, writing, how busy each one is, its temperature and
+  which app causes the traffic
+* **Temperatures and fans**, each fan on its own, with names you can change
+* Lines only move every five seconds, so there is time to read them, while the
+  numbers in them are always current. `Space` freezes the whole screen
+* Every process with its ID behind `Tab`, equal programs folded into one line
+  with `←`, and a search by name or ID
+* An app opens with a double click and shows its processes and its last minutes
+* The list takes over the whole page with `f` or a double click on its title
+* A click marks anything on the screen, a row, a fan, a core or a single
+  number, to show somebody else what you mean
+* Reads every second, or anything from half a second to a minute
+* Six themes, one of them made for a high contrast, and your own as a small
+  text file
+
+<p>
+<img src="docs/whole.png" width="49%" alt="All processes over the whole page">
+<img src="docs/app.png" width="49%" alt="One app with its graphs and processes">
+</p>
+
+*Every process over the whole page, and one app opened.*
+
+![The same screen in all six themes](docs/themes.png)
+
+*Neon, Sunset Drive, Ocean, Forest, Classic Color and Paper, the one with the
+high contrast. `t` switches between them.*
+
+## Why the numbers add up
+
+Programs share memory, so the numbers of single processes cannot be added up,
+and a program that only lives for a moment is gone before a monitor looks at
+it. On a system with systemd every app sits in a group of its own, and the
+kernel counts memory, processor time and disk traffic for the whole group.
+exactop reads those counters and compares them with the totals.
+
+It is honest about the rest:
+
+* `~` marks an estimate, for example the GPU load of a single program
+* `—` means not known. An old value is never shown instead
+* Some memory has no owner in the kernel's books, mostly what drivers take.
+  It has a line of its own
+* The kernel counts the disk traffic of system services only together
+
+The tests put a known load on memory, processor, disks and the graphics card
+and compare it with what exactop shows.
+
+## Install
+
+exactop needs Linux with systemd and a terminal with true colour and at least
+110 by 32 characters. It has no dependencies apart from Rust 1.88 or newer to
+build it.
+
+```sh
+cargo install --root ~/.local --git https://github.com/Tobias2909/exactop
+exactop
+```
+
+It runs without root, only reads and never changes anything on your hardware.
+`?` explains every number and every key.
+
+NVIDIA cards need NVIDIA's own driver, AMD cards the `amdgpu` driver of the
+kernel. The AMD part is new and has not seen a real card yet, so I am glad
+about reports.
+
+## Settings
+
+The theme and the refresh are saved when you change them. Everything else goes
+into `~/.config/exactop/config`.
+
+```ini
+theme = Neon
+refresh = 1
+name.nct6687/fan1 = Front top
+name.nvme0n1 = Games
+```
+
+Mainboards rarely say which fan is which, so fans, sensors and disks can get a
+name here. Your own themes go into `~/.config/exactop/themes/`, and every file
+in [themes](themes) works as a start.
+
+SATA disks only show a temperature when the kernel module `drivetemp` is
+loaded. exactop does not load it for you.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
