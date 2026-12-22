@@ -304,7 +304,8 @@ impl Frame {
     fn read_gpus(&mut self, now: &Sample) {
         let owner: HashMap<i32, usize> =
             self.apps.iter().enumerate().flat_map(|(i, a)| a.pids.iter().map(move |p| (*p, i))).collect();
-        for gpu in &now.gpus {
+        // Loads and memory of several cards cannot be added up, so the apps have those of the first.
+        if let Some(gpu) = now.gpus.first() {
             for (pid, bytes) in &gpu.vram_by_pid {
                 if let Some(i) = owner.get(pid) {
                     self.apps[*i].vram += bytes;

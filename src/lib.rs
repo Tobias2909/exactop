@@ -2,6 +2,7 @@
 //!
 //! Two rules shape this code: every total is split completely, and a value that
 //! could not be read is `None`, never an old number.
+pub mod amd;
 pub mod apps;
 pub mod canvas;
 pub mod cgroup;

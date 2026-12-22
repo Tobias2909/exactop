@@ -315,7 +315,7 @@ impl Ui {
         self.colored = Some(Instant::now());
         let f = &view.frame;
         let ram = f.mem.map_or(1.0, |m| m.total as f64);
-        let vram = f.gpus.iter().filter_map(|g| g.vram_total).sum::<u64>().max(1) as f64;
+        let vram = f.gpus.first().and_then(|g| g.vram_total).unwrap_or(0).max(1) as f64;
         let threads = f.cpu.threads().max(1) as f64;
         let score = |a: &App| {
             let parts = [
@@ -526,8 +526,8 @@ impl Ui {
             sum.write += r.write;
         }
         let sum = |i: usize| groups.iter().filter_map(|g| g.row.values[i]).sum::<f64>();
-        let gpu: f64 = f.gpus.iter().filter_map(|g| g.percent).map(f64::from).sum();
-        let vram: f64 = f.gpus.iter().filter_map(|g| g.vram_used).sum::<u64>() as f64;
+        let gpu: f64 = f.gpus.first().and_then(|g| g.percent).map_or(0.0, f64::from);
+        let vram: f64 = f.gpus.first().and_then(|g| g.vram_used).unwrap_or(0) as f64;
         let disks = f
             .disks
             .iter()
@@ -711,7 +711,7 @@ fn top_panels(c: &mut Canvas, x: &Context) -> i32 {
 const LARGE: [(usize, f64); 6] = [(USED, 2.5e8), (CPU, 1.0), (GPU, 5.0), (VRAM, 2.5e8), (READ, 5e6), (WRITE, 5e6)];
 
 fn process(x: &Context, p: &ProcessUse) -> Row {
-    let gpu = |f: fn(&crate::gpu::Gpu, i32) -> f64| Some(x.v.frame.gpus.iter().map(|g| f(g, p.pid)).sum::<f64>());
+    let gpu = |f: fn(&crate::gpu::Gpu, i32) -> f64| Some(x.v.frame.gpus.first().map_or(0.0, |g| f(g, p.pid)));
     Row {
         key: p.pid.to_string(),
         name: format!("{} {}", p.program, p.arguments).trim_end().to_string(),

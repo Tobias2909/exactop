@@ -82,6 +82,10 @@ pub fn read(paths: &Paths, gauges: &mut Gauges) -> (Vec<Temperature>, Vec<Fan>) 
         inputs.sort();
         for (number, is_fan) in inputs {
             let stem = format!("{}{number}", if is_fan { "fan" } else { "temp" });
+            // The graphics card brings its own fan and main temperature.
+            if chip == "amdgpu" && number == 1 {
+                continue;
+            }
             let Some(raw) = gauges.read(&dir.join(format!("{stem}_input"))) else { continue };
             let label = parse::read_trim(dir.join(format!("{stem}_label")));
             let id = format!("{chip}/{stem}");
@@ -117,6 +121,7 @@ fn friendly(chip: &str, label: Option<&str>, memory: u32) -> Option<String> {
         },
         ("coretemp", Some(l)) if l.starts_with("Package") => "CPU".into(),
         ("coretemp", Some(l)) => l.into(),
+        ("amdgpu", Some("junction")) => "GPU hot".into(),
         ("amdgpu", Some(l)) => format!("GPU {l}"),
         ("spd5118" | "jc42", _) => format!("RAM {memory}"),
         (c, _) if c.starts_with("prom") && c.ends_with("xhci") => "Chipset".into(),

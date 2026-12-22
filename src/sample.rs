@@ -1,4 +1,5 @@
 //! One reading of all counters.
+use crate::amd::Amd;
 use crate::apps::{self, Kind, Names};
 use crate::cgroup::{self, Group};
 use crate::cpu::{self, Energy, Thread};
@@ -32,6 +33,7 @@ pub struct Sample {
     pub disks: Vec<Disk>,
     pub temperatures: Vec<Temperature>,
     pub fans: Vec<Fan>,
+    /// The one with the most video memory first. That is the one shown.
     pub gpus: Vec<Gpu>,
 }
 
@@ -39,6 +41,7 @@ pub struct Sampler {
     pub paths: Paths,
     names: Names,
     nvml: Option<Nvml>,
+    amd: Option<Amd>,
     gauges: Gauges,
     /// Fans that turned at least once. Boards also report connectors without a fan.
     turned: HashSet<String>,
@@ -46,7 +49,8 @@ pub struct Sampler {
 
 impl Sampler {
     pub fn new(paths: Paths) -> Self {
-        Sampler { paths, names: Names::new(), nvml: Nvml::load(), gauges: Gauges::default(), turned: HashSet::new() }
+        let amd = Amd::find(&paths);
+        Sampler { paths, names: Names::new(), nvml: Nvml::load(), amd, gauges: Gauges::default(), turned: HashSet::new() }
     }
 
     pub fn take(&mut self) -> Sample {
@@ -59,7 +63,13 @@ impl Sampler {
         let energy = cpu::energy(&self.paths);
         let disks = disk::read(&self.paths, &mut self.gauges);
         cgroup::read_io(&self.paths, &mut groups);
-        let gpus = self.nvml.as_ref().map(Nvml::read).unwrap_or_default();
+        let mut gpus = self.nvml.as_ref().map(Nvml::read).unwrap_or_default();
+        if let Some(amd) = &mut self.amd {
+            let pids: Vec<i32> = groups.iter().flat_map(|g| g.pids.iter().copied()).collect();
+            gpus.extend(amd.read(&self.paths, &pids));
+        }
+        // Many processors have small graphics of their own next to the real card.
+        gpus.sort_by_key(|g| std::cmp::Reverse(g.vram_total));
         let (temperatures, mut fans) = sensors::read(&self.paths, &mut self.gauges);
         self.turned.extend(fans.iter().filter(|f| f.rpm > 0).map(|f| f.id.clone()));
         fans.retain(|f| self.turned.contains(&f.id));

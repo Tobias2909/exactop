@@ -19,17 +19,17 @@ pub struct Gpu {
     pub watts: Option<f32>,
     pub fans: Vec<u32>,
     pub vram_by_pid: HashMap<i32, u64>,
-    /// The driver samples this about every 0.2 s, so it is an estimate.
-    pub percent_by_pid: HashMap<i32, u32>,
+    /// NVIDIA's driver samples this about every 0.2 s, so it is an estimate.
+    pub percent_by_pid: HashMap<i32, f64>,
 }
 
 impl Gpu {
     /// The samples of the programs do not cover the same moments as the total. If they add
     /// up to more, they are scaled down to it.
     pub fn percent_of(&self, pid: i32) -> f64 {
-        let sum: u32 = self.percent_by_pid.values().sum();
-        let scale = self.percent.filter(|p| sum > *p).map_or(1.0, |p| f64::from(p) / f64::from(sum));
-        self.percent_by_pid.get(&pid).map_or(0.0, |p| f64::from(*p) * scale)
+        let sum: f64 = self.percent_by_pid.values().sum();
+        let scale = self.percent.map(f64::from).filter(|p| sum > *p).map_or(1.0, |p| p / sum);
+        self.percent_by_pid.get(&pid).map_or(0.0, |p| p * scale)
     }
 }
 
@@ -206,7 +206,7 @@ impl Nvml {
         }
     }
 
-    fn loads(&self, device: Device) -> HashMap<i32, u32> {
+    fn loads(&self, device: Device) -> HashMap<i32, f64> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
         let mut buffer = vec![ProcessSample { pid: 0, time: 0, gpu: 0, memory: 0, encoder: 0, decoder: 0 }; 256];
         let mut count = buffer.len() as c_uint;
@@ -225,6 +225,6 @@ impl Nvml {
         }
         buffer.truncate(count as usize);
         // The driver also returns samples that are several seconds old.
-        buffer.iter().filter(|s| s.time >= since && s.gpu <= 100).map(|s| (s.pid as i32, s.gpu)).collect()
+        buffer.iter().filter(|s| s.time >= since && s.gpu <= 100).map(|s| (s.pid as i32, f64::from(s.gpu))).collect()
     }
 }

@@ -31,7 +31,8 @@ exactop is a lightweight monitor. It only reads: it never loads kernel modules, 
 - Every color comes from a theme (`themes/*.theme`). Built in: Neon (the default), Sunset Drive, Ocean, Forest, Classic Color (neutral gray, every kind of hardware has its own color, also in the list) and Paper (black on white with a high contrast: text at least 7:1, everything else that matters at least 4.5:1). `t` switches and remembers the choice, own files go to `~/.config/exactop/themes/`. No color is written into the drawing code. A test checks the contrast of every theme.
 - Opening an app replaces the list with its processes and larger graphs, the panels on top stay. Esc goes back.
 - License: MIT.
-- First version: RAM, swap/zram, CPU, NVIDIA GPU and VRAM, disks (read, write, busy, and which app causes it), temperatures. Later: network, AMD/Intel.
+- First version: RAM, swap/zram, CPU, NVIDIA and AMD GPU and VRAM, disks (read, write, busy, and which app causes it), temperatures. Later maybe: network, Intel GPUs.
+- With several graphics cards the one with the most video memory is shown, because loads of different cards cannot be added up. Temperatures and fans of all cards are listed.
 
 ## Sources
 
@@ -47,6 +48,7 @@ exactop is a lightweight monitor. It only reads: it never loads kernel modules, 
 | Single processes | `/proc/PID/status`, `stat`, `io` | Read together with everything else, about 8 ms for 300 processes. Command lines are kept for up to 5 s, unless the name changes. Cached files are often shared, and `io` also counts swapping to zram, so both are estimates and not summed up. |
 | Process shared memory | `smaps_rollup` | About 0.8 s for all processes; other users' processes need root. |
 | GPU, VRAM | NVML | GPU % per process is a sampled estimate. About 1 to 1.4 GiB VRAM has no owner. |
+| AMD GPU, VRAM | `gpu_busy_percent`, `mem_info_vram_*`, hwmon, `/proc/PID/fdinfo` | Written after the kernel's documentation and source, tested on made-up files only, not yet on a real card. The driver counts the busy time of every program exactly. Connections can be shared, so each `drm-client-id` counts once. Looking through all open files takes about 23 ms for 280 programs, so it happens every 5 s, for new programs and known users every time. KWin's files are not readable without root, its part is unassigned. |
 | Temperatures | hwmon, NVML | SATA disks only have one if the system already loaded `drivetemp`. exactop does not load it and shows `—`. |
 | CPU temperature | hwmon `k10temp` | AMD reports one value per chip (`Tccd`) and `Tctl`, which is meant for fan control. There is no temperature per core. |
 | CPU power | powercap | Not readable without root on every system, then `—`. |
@@ -54,8 +56,8 @@ exactop is a lightweight monitor. It only reads: it never loads kernel modules, 
 
 ## Code
 
-- `parse` text formats, `cgroup`, `mem`, `cpu`, `disk`, `sensors`, `gpu`, `process` one source each, `apps` names, `sample` one reading of everything, `frame` two samples turned into what is shown.
+- `parse` text formats, `cgroup`, `mem`, `cpu`, `disk`, `sensors`, `gpu` (NVIDIA), `amd`, `process` one source each, `apps` names, `sample` one reading of everything, `frame` two samples turned into what is shown.
 - `collect` reads in a thread of its own, `history` keeps the last minutes, `theme`, `canvas` and `term` are the drawing and the terminal, `ui` the panels, lists and keys.
 - No dependencies so far. The NVIDIA library is loaded at run time and may be missing.
-- `cargo test` runs everything. `tests/accuracy.rs` needs a systemd user session and compares with a real load, `tests/split.rs` checks the splitting rules on made-up samples, `tests/screen.rs` adds up the columns on the finished screen.
+- `cargo test` runs everything. `tests/accuracy.rs` needs a systemd user session and compares with a real load, `tests/split.rs` checks the splitting rules on made-up samples, `tests/amd.rs` the AMD part on a made-up copy of the driver's files, `tests/screen.rs` adds up the columns on the finished screen.
 - `cargo run --release --example timing` shows what one reading costs: about 20 ms of processor time with 190 groups. With all single processes the whole program needs about 40 ms per second on a busy computer, a quarter of a percent of 16 threads, and 33 MB of RAM.
