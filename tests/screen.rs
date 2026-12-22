@@ -253,7 +253,7 @@ fn every_app_and_process_can_be_scrolled_to() {
             }
             seen.extend(now.iter().flat_map(|l| l.split_whitespace()).map(String::from));
             before = now;
-            if key == Key::Down && seen.len() > 1 && before.iter().any(|l| l.contains("scroll ↑ ")) {
+            if key == Key::Down && seen.len() > 1 && before.iter().any(|l| l.contains("↑ ") && l.contains(" scroll ")) {
                 break;
             }
             ui.key(key, Some(&v));
@@ -265,6 +265,76 @@ fn every_app_and_process_can_be_scrolled_to() {
         let missing: Vec<_> = v.processes.iter().filter(|p| tab && !seen.contains(&p.pid.to_string())).collect();
         assert!(missing.is_empty(), "{key:?}: {} of {} processes were never shown", missing.len(), v.processes.len());
     }
+}
+
+#[test]
+fn the_line_below_the_list_says_where_the_other_apps_are() {
+    let v = view();
+    let mut ui = ui();
+    let numbers = |ui: &mut Ui| {
+        let list = text(ui, &v);
+        let line = list.iter().find(|l| l.contains(" more apps ")).expect("no line for the other apps");
+        let after =
+            |arrow: &str| line.split_once(arrow).map_or(0, |(_, r)| r.split_whitespace().next().unwrap().parse().unwrap());
+        let shown = list.iter().skip(1).take_while(|l| !l.contains(" more apps ")).filter(|l| l.contains("● ")).count();
+        (after("↑ "), after("↓ "), shown)
+    };
+    let (above, below, shown) = numbers(&mut ui);
+    assert_eq!((above, below + shown), (0, v.frame.apps.len()));
+    // The programs of the first app can fill many lines, so it takes a while until one is above.
+    let middle = (0..100).find_map(|_| {
+        ui.key(Key::WheelDown, Some(&v));
+        Some(numbers(&mut ui)).filter(|(above, ..)| *above > 0)
+    });
+    let (above, below, shown) = middle.expect("nothing is ever above");
+    assert!(below > 0);
+    assert_eq!(above + below + shown, v.frame.apps.len());
+    ui.key(Key::End, Some(&v));
+    let (above, below, shown) = numbers(&mut ui);
+    assert_eq!((above + shown, below), (v.frame.apps.len(), 0));
+}
+
+#[test]
+fn apps_and_their_programs_can_be_sorted_by_name() {
+    let (v, app) = with_games();
+    let mut ui = ui();
+    let title = place(&ui.draw(Some(&v), None, 223, 57), " name ", 27);
+    ui.key(Key::Click(title.0 + 1, title.1), Some(&v));
+    let list = text(&mut ui, &v);
+    assert!(list.iter().any(|l| l.contains(" name ▲ ")) && !list.iter().any(|l| l.contains('▼')));
+    let mut expected: Vec<String> = v.frame.apps.iter().map(|a| a.name.to_lowercase()).collect();
+    expected.sort();
+    let mut seen: Vec<String> = Vec::new();
+    for _ in 0..200 {
+        for line in text(&mut ui, &v).iter().filter(|l| l.starts_with("│ ● ")) {
+            let name = line.chars().skip(4).take(31).collect::<String>().split(" ×").next().unwrap().trim().to_lowercase();
+            if expected.contains(&name) && !seen.contains(&name) {
+                seen.push(name);
+            }
+        }
+        ui.key(Key::WheelDown, Some(&v));
+    }
+    assert!(seen.len() > 10 && seen.is_sorted(), "{seen:?}");
+    // The key goes there too, after the last column and before the first.
+    let mut ui = self::ui();
+    let sorted: Vec<bool> = (0..9)
+        .map(|_| {
+            ui.key(Key::Char('s'), Some(&v));
+            text(&mut ui, &v).iter().any(|l| l.contains(" name ▲ "))
+        })
+        .collect();
+    let columns = if v.frame.gpus.is_empty() { 6 } else { 8 };
+    assert_eq!(sorted.iter().position(|s| *s), Some(columns - 1));
+    // Every program of an app, also from A to Z.
+    ui = self::ui();
+    ui.key(Key::Tab, Some(&v));
+    ui.key(Key::Click(title.0 + 1, title.1), Some(&v));
+    for key in "/--level".chars() {
+        ui.key(Key::Char(key), Some(&v));
+    }
+    let list = text(&mut ui, &v);
+    let at = |what: &str| list.iter().position(|l| l.contains(what)).unwrap_or_else(|| panic!("no {what} in {app}: {list:#?}"));
+    assert!(at("9000001") < at("9000002") && at("9000002") < at("9000003"));
 }
 
 /// What is not known, only partly known or too little must not look like something else.

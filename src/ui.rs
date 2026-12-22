@@ -13,7 +13,7 @@ use crate::theme::{Rgb, Theme, ramp};
 use list::{CALM, Group, List};
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
-use table::{Around, CACHED, COLUMNS, CPU, GPU, READ, Row, SWAP, USED, VRAM, WRITE};
+use table::{Around, CACHED, CPU, GPU, NAME, READ, Row, SWAP, USED, VRAM, WRITE};
 
 /// Everything known at one moment. Freezing the screen keeps a copy of it.
 #[derive(Clone)]
@@ -292,7 +292,7 @@ impl Ui {
             Key::Tab => self.go(if self.mode == Mode::Processes { Mode::Apps } else { Mode::Processes }),
             Key::Char('s') => {
                 let gpu = view.is_none_or(|v| !v.frame.gpus.is_empty());
-                self.list.sort = (self.list.sort + 1) % COLUMNS;
+                self.list.sort = (self.list.sort + 1) % (NAME + 1);
                 while !gpu && matches!(self.list.sort, GPU | VRAM) {
                     self.list.sort += 1;
                 }
@@ -892,7 +892,7 @@ fn help(c: &mut Canvas, t: &Theme) {
         ("Page ↑ ↓, wheel", "Scroll. Hold Shift to select text with the mouse."),
         ("← →", "One line for equal programs, or one each. For the selected app or for all."),
         ("Tab", "Every single process below its app, instead of only the large programs."),
-        ("/ s", "Search by name or process ID, sort by the next column."),
+        ("/ s", "Search by name or process ID, sort by the next column. Or click its title."),
         ("d", "All disks with everyone who causes traffic."),
         ("r", "How often everything is read: every 0.5, 1, 2, 5 or 10 s."),
         ("t", "Next theme. Own ones go to ~/.config/exactop/themes/."),

@@ -1,6 +1,6 @@
 //! The list below the panels: which lines it has, in which order, and which are on the screen.
 use super::Context;
-use super::table::{self, Around, Row, USED};
+use super::table::{self, Around, NAME, Row};
 use crate::canvas::Canvas;
 use crate::term::Key;
 use std::collections::{HashMap, HashSet};
@@ -154,8 +154,11 @@ impl List {
             None => HashMap::new(),
         };
         let place = |r: &Row| places.get(&r.key).copied().unwrap_or(usize::MAX);
-        let by = |r: &Row| r.values[self.sort].unwrap_or(-1.0);
-        let compare = |a: &Row, b: &Row| place(a).cmp(&place(b)).then(by(b).total_cmp(&by(a))).then(a.key.cmp(&b.key));
+        let by = |a: &Row, b: &Row| match self.sort {
+            NAME => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            column => b.values[column].unwrap_or(-1.0).total_cmp(&a.values[column].unwrap_or(-1.0)),
+        };
+        let compare = |a: &Row, b: &Row| place(a).cmp(&place(b)).then_with(|| by(a, b)).then_with(|| a.key.cmp(&b.key));
         groups.sort_by(|a, b| compare(&a.row, &b.row));
         let mut order = Vec::new();
         for group in groups {
@@ -219,28 +222,30 @@ impl List {
             *first = (*app).clone();
         }
 
-        let mut count = 0;
+        let position: HashMap<&str, usize> = lines.iter().enumerate().map(|(i, r)| (r.key.as_str(), i)).collect();
+        let (mut above, mut below) = (0, 0);
         for group in groups.iter().filter(|g| !shown.iter().any(|r| r.key == g.row.key)) {
-            count += 1;
+            match position.get(group.row.key.as_str()) {
+                Some(at) if *at < self.scroll => above += 1,
+                _ => below += 1,
+            }
             for (sum, value) in around.rest.values.iter_mut().zip(group.row.values) {
                 *sum = sum.map(|s| s + value.unwrap_or(0.0));
             }
         }
-        let kind = if self.scroll == 0 && self.sort == USED && self.filter.is_empty() { "smaller" } else { "other" };
-        around.rest.name = if count > 0 {
-            format!("{count} {kind} {}", around.rest.name)
-        } else if around.rest.values.iter().flatten().any(|v| *v > 0.0) {
-            "closed apps".into()
-        } else {
-            String::new()
+        // Says where the apps are that this line stands for.
+        let what = &around.rest.name;
+        around.rest.name = match (above, below) {
+            (0, 0) if around.rest.values.iter().flatten().any(|v| *v > 0.0) => "closed apps".into(),
+            (0, 0) => String::new(),
+            // Most of them cannot be scrolled to, because their names do not match.
+            _ if !self.filter.is_empty() => format!("{} other {what}", above + below),
+            (0, _) => format!("↓ {below} more {what}"),
+            (_, 0) => format!("↑ {above} more {what}"),
+            _ => format!("↑ {above} ↓ {below} more {what}"),
         };
-        around.rest.pid = match (self.scroll > 0, self.scroll < end) {
-            (false, false) => "",
-            (false, true) => "scroll ↓",
-            (true, false) => "scroll ↑",
-            (true, true) => "scroll ↑↓",
-        }
-        .into();
+        let one_way = (self.scroll > 0) != (self.scroll < end);
+        around.rest.pid = if one_way { "scroll" } else { "" }.into();
         let right = if self.filter.is_empty() {
             "bars compare with the biggest in the column".to_string()
         } else {

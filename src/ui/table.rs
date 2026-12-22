@@ -13,6 +13,8 @@ pub const VRAM: usize = 5;
 pub const READ: usize = 6;
 pub const WRITE: usize = 7;
 pub const COLUMNS: usize = 8;
+/// Sorting also works by name, which is no column with a number.
+pub const NAME: usize = COLUMNS;
 
 /// Title, unit, width of the bar, width of the number.
 const SHAPES: [(&str, &str, i32, i32); COLUMNS] = [
@@ -211,6 +213,10 @@ pub fn draw(
             }
         }
     }
+    // Names go from A to Z, all numbers from the highest to the lowest.
+    let (name, color) = if sort == NAME { ("name ▲", t.main[0]) } else { ("name", t.label) };
+    let end = c.put(left + 4, y + 1, name, color, sort == NAME);
+    c.click((left + 4, y + 1, end - left - 4, 1), Click::Sort(NAME));
     let mut line = y + 2;
     for row in rows {
         if (line - y) % 2 == 1 {
