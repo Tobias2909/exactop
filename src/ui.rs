@@ -540,7 +540,7 @@ impl Ui {
                     pid: if a.pids.len() > 1 { format!("×{}", a.pids.len()) } else { String::new() },
                     color: x.color(&a.key),
                     strong: x.colors.contains_key(&a.key),
-                    spark: Some(x.v.history.app(&a.key, 64, |p| p.cpu)),
+                    spark: Some(x.v.history.app(&a.key, (area.2 / 2).max(64), |p| p.cpu)),
                     values: [
                         Some(a.used as f64),
                         Some(a.cached as f64),

@@ -88,7 +88,8 @@ pub fn memory(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     ];
     let wide = w >= 106;
     let tall = h >= 14;
-    let top = if tall { y + 2 } else { y + 1 };
+    // The names stand below the numbers if there is no room next to them.
+    let top = if tall && wide { y + 2 } else { y + 1 };
     let places = [0, 38, 74].map(|at| left + 3 + at * w.max(111) / 111);
     for (i, (value, name, more, colors)) in big.into_iter().enumerate() {
         let i = i as i32;
@@ -235,7 +236,8 @@ pub fn gpu(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     let celsius = g.celsius.map_or("— °C".into(), |v| format!("{v} °C"));
     block(c, t, (left, y, w, h), "3 GPU", &format!("{watts}   {celsius}"), &t.gpu);
     let tall = h >= 12;
-    let graph = if w >= 60 { w - 29 } else { w - 15 };
+    // In a very wide panel there is also more room for the name next to the graph.
+    let graph = if w >= 60 { w - 29 - (w - 66).clamp(0, 12) } else { w - 15 };
     let values = x.v.history.last(graph * 2, |p| p.gpu);
     c.graph(left + 2, y + 1, graph, if tall { 4 } else { 3 }, &values, 100.0, &t.gpu_graph, t.track);
     c.markable("GPU graph", (left + 2, y + 1, graph, if tall { 4 } else { 3 }));
@@ -423,9 +425,9 @@ pub fn disks(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     let right = format!("read {}   write {} MB/s", rate(sum.read), rate(sum.write));
     block(c, t, (left, y, w, h), "5 Disks", &right, &t.disks);
     let (name, place_w, graph) = match w {
-        90.. => (20, 7, 11 + (w - 100).max(0) / 3),
+        90.. => (20, 7, 11 + (w - 100).max(0) * 2 / 5),
         74.. => (17, 0, 6),
-        _ => (15, 0, 0),
+        _ => ((w - 28).min(17), 0, 0),
     };
     let read = left + 2 + name + place_w + 1;
     let write = read + graph + 6 + i32::from(graph > 0);
@@ -494,9 +496,11 @@ pub fn disk_details(c: &mut Canvas, x: &Context, area: (i32, i32, i32, i32)) {
     if disks.is_empty() {
         return;
     }
-    let each = ((h - 2) / disks.len() as i32).clamp(2, 6);
-    let graph = (w - 100) / 2;
-    let (read, write) = (left + 30, left + 30 + graph + 10);
+    let each = ((h - 2) / disks.len() as i32).clamp(2, 12);
+    // In a wide window there is more room for the places it is mounted at.
+    let names = 26 + (w - 223).clamp(0, 120) / 6;
+    let graph = (w - 74 - names) / 2;
+    let (read, write) = (left + 4 + names, left + 14 + names + graph);
     let who = write + graph + 10;
     for (i, d) in disks.into_iter().take(((h - 2) / each) as usize).enumerate() {
         let line = y + 1 + i as i32 * each;
@@ -505,13 +509,13 @@ pub fn disk_details(c: &mut Canvas, x: &Context, area: (i32, i32, i32, i32)) {
         }
         c.markable(format!("disk {}", d.name), (left + 1, line, w - 2, each));
         let r = d.rate.unwrap_or_default();
-        c.clip(left + 2, line, &disk_name(x, d), 26, t.text, true);
+        c.clip(left + 2, line, &disk_name(x, d), names, t.text, true);
         let points = x.v.places.get(&d.name).map_or("not mounted".into(), |p| p.join(", "));
-        c.clip(left + 2, line + 1, &points, 26, t.label, false);
+        c.clip(left + 2, line + 1, &points, names, t.label, false);
         if each >= 3 {
             let busy = d.busy.map_or("—".into(), |b| format!("{b:.0}%"));
             let warm = d.celsius.map_or("—".into(), |v| format!("{v:.0} °C"));
-            c.clip(left + 2, line + 2, &format!("busy {busy}   {warm}"), 26, t.label, false);
+            c.clip(left + 2, line + 2, &format!("busy {busy}   {warm}"), names, t.label, false);
         }
         let high = (each - i32::from(each > 3)).max(1);
         let shows = [("read", read, true, r.read, 1e8, t.disks[0]), ("write", write, false, r.write, 3e7, t.write)];

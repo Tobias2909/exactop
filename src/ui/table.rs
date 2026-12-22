@@ -133,7 +133,8 @@ struct Place {
     end: i32,
 }
 
-/// Bars and the small graph shrink before a number has to go.
+/// Bars and the small graph shrink before a number has to go, and grow with the window, so that
+/// the list always fills it.
 fn places(x: i32, w: i32, gpu: bool, spark: bool) -> Vec<Place> {
     let sizes = [(1.0, 18), (0.7, 14), (0.5, 10), (0.35, 8), (0.0, 8), (0.0, 0)];
     let shape = |scale: f64, graph: i32| {
@@ -151,7 +152,9 @@ fn places(x: i32, w: i32, gpu: bool, spark: bool) -> Vec<Place> {
         let gaps = list.len() as i32 - 1;
         (list, (w - used) / gaps, (w - used).clamp(gaps, gaps * 9))
     };
-    let fits = sizes.iter().map(|(s, g)| shape(*s, *g)).find(|(_, gap, _)| *gap >= 3);
+    let large = (11..=60).rev().map(|s| f64::from(s) / 10.0).map(|s| shape(s, (18.0 * s).round() as i32));
+    let usual = sizes.iter().map(|(s, g)| shape(*s, *g));
+    let fits = large.map(|s| (6, s)).chain(usual.map(|s| (3, s))).find(|(least, (_, gap, _))| gap >= least).map(|f| f.1);
     let (list, _, free) = fits.unwrap_or_else(|| shape(0.0, 0));
     let gaps = list.len() as i32 - 1;
     let mut used = x;
@@ -182,7 +185,7 @@ pub fn draw(
     c.card(t, left, y, w, h, title, right, &t.main);
     let names = match w {
         w if *wide => (w * 3 / 10).max(27),
-        w if w >= 160 => 32,
+        w if w >= 160 => 32 + (w - 223).max(0) / 12,
         _ => 27,
     };
     let start = left + 4 + names;

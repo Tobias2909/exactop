@@ -148,6 +148,30 @@ fn every_size_theme_and_view_can_be_drawn() {
 }
 
 #[test]
+fn every_width_is_used() {
+    let mut v = view();
+    for d in &mut v.frame.disks {
+        (d.model, d.size, d.spins) = (Some("TOSHIBA EXAMPLE".into()), 6_000_000_000_000, true);
+    }
+    for all in [false, true] {
+        let mut ui = ui();
+        if all {
+            ui.key(Key::Tab, Some(&v));
+        }
+        for w in 110..450 {
+            let c = ui.draw(Some(&v), None, w, 60);
+            // The last title of the list stands at its right border.
+            let title: String = c.row(place(&c, "disk read", 0).1).iter().map(|c| c.ch).collect();
+            let end = title.chars().count() - title.chars().rev().skip_while(|c| " │".contains(*c)).count();
+            assert!(end <= 9, "at a width of {w} the last {end} characters are empty: {title}");
+            if !v.frame.disks.is_empty() {
+                place(&c, "Toshiba 6 TB HDD", 0);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_selected_row_stays_where_it_is() {
     let mut v = view();
     let mut ui = ui();
