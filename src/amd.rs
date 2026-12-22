@@ -4,6 +4,7 @@ use crate::gpu::Gpu;
 use crate::{Paths, Timed, parse};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -62,6 +63,8 @@ pub struct Amd {
     busy: HashMap<(usize, u64), Timed<u64>>,
     users: HashSet<i32>,
     known: HashSet<i32>,
+    /// Programs whose open files only root can see, such as `kwin_wayland`.
+    hidden: HashSet<i32>,
     searched: Option<Instant>,
 }
 
@@ -84,8 +87,14 @@ impl Amd {
             })
             .collect();
         cards.sort_by(|a, b| a.slot.cmp(&b.slot));
-        let new = Amd { cards, busy: HashMap::new(), users: HashSet::new(), known: HashSet::new(), searched: None };
-        (!new.cards.is_empty()).then_some(new)
+        (!cards.is_empty()).then(|| Amd {
+            cards,
+            busy: HashMap::new(),
+            users: HashSet::new(),
+            known: HashSet::new(),
+            hidden: HashSet::new(),
+            searched: None,
+        })
     }
 
     pub fn read(&mut self, paths: &Paths, pids: &[i32]) -> Vec<Gpu> {
@@ -96,6 +105,7 @@ impl Amd {
             // Numbers of ended programs are used again.
             self.known.clear();
             self.users.clear();
+            self.hidden.clear();
         }
         let mut pids: Vec<i32> =
             pids.iter().copied().filter(|p| search || self.users.contains(p) || !self.known.contains(p)).collect();
@@ -105,7 +115,11 @@ impl Amd {
         for pid in pids {
             self.known.insert(pid);
             self.users.remove(&pid);
-            for (at, client) in clients(paths, pid) {
+            let Some(clients) = clients(paths, pid) else {
+                self.hidden.insert(pid);
+                continue;
+            };
+            for (at, client) in clients {
                 self.users.insert(pid);
                 let Some(i) = self.cards.iter().position(|c| c.slot == client.slot) else { continue };
                 let old = self.busy.get(&(i, client.id));
@@ -122,20 +136,28 @@ impl Amd {
             }
         }
         self.busy = busy;
+        for gpu in &mut gpus {
+            gpu.hidden.clone_from(&self.hidden);
+        }
         gpus
     }
 }
 
-fn clients(paths: &Paths, pid: i32) -> Vec<(Instant, Client)> {
+/// `None` if only root can see what the program has open.
+fn clients(paths: &Paths, pid: i32) -> Option<Vec<(Instant, Client)>> {
     let dir = paths.proc.join(pid.to_string());
-    let files = fs::read_dir(dir.join("fd")).into_iter().flatten().flatten();
-    files
+    let files = match fs::read_dir(dir.join("fd")) {
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => return None,
+        files => files.into_iter().flatten().flatten(),
+    };
+    let found = files
         .filter(|f| fs::read_link(f.path()).is_ok_and(|to| to.starts_with("/dev/dri")))
         .filter_map(|f| {
             let at = Instant::now();
             Some((at, client(&parse::read(dir.join("fdinfo").join(f.file_name()))?)?))
         })
-        .collect()
+        .collect();
+    Some(found)
 }
 
 fn card(card: &Card) -> Gpu {

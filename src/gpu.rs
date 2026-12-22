@@ -1,6 +1,6 @@
 //! NVIDIA graphics cards through the driver's own library, loaded at run time.
 //! Without the driver there are simply no cards.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_ulonglong, c_void};
 use std::mem::{size_of, transmute_copy};
 use std::ptr::null_mut;
@@ -21,6 +21,8 @@ pub struct Gpu {
     pub vram_by_pid: HashMap<i32, u64>,
     /// NVIDIA's driver samples this about every 0.2 s, so it is an estimate.
     pub percent_by_pid: HashMap<i32, f64>,
+    /// Programs that may use the card, but only root can see that.
+    pub hidden: HashSet<i32>,
 }
 
 impl Gpu {

@@ -1,7 +1,7 @@
 //! The panels above the list.
 use super::{Context, gib, rate};
 use crate::canvas::{Canvas, Click, Part, app_name, width};
-use crate::frame::{App, Cause, Core, DiskUse, Rate};
+use crate::frame::{App, Cause, Core, DiskUse, Rate, SmallWork};
 use crate::term::Key;
 use crate::theme::{Rgb, Theme, ramp};
 
@@ -394,6 +394,16 @@ pub fn time(seconds: f64) -> String {
 /// Below this a disk counts as idle.
 const QUIET: f64 = 5e4;
 
+/// What a disk does while hardly any data moves.
+fn quiet(d: &DiskUse) -> &'static str {
+    match d.small_work {
+        _ if d.busy.unwrap_or(0.0) < 1.0 => "idle",
+        SmallWork::Trim => "TRIM",
+        SmallWork::Saves => "small saves",
+        SmallWork::Requests => "small requests",
+    }
+}
+
 fn traffic(x: &Context, name: &str, count: i32, read: bool) -> Vec<f64> {
     let one = |r: &Rate| if read { r.read } else { r.write };
     x.v.history.last(count, |p| p.disks.get(name).map_or(0.0, one)).into_iter().map(|v| if v < QUIET { 0.0 } else { v }).collect()
@@ -441,7 +451,11 @@ pub fn disks(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
         let busy = d.busy.map_or("—".into(), |b| format!("{b:.0}%"));
         c.right(after + 6, line, &busy, if d.busy.unwrap_or(0.0) >= 0.5 { t.text } else { t.dim }, false);
         match d.celsius {
-            Some(v) => c.right(after + 12, line, &format!("{v:.0}°"), heat(x, f64::from(v), 84.0), false),
+            // Hard disks are made for 60 degrees or a little more, SSDs for far more.
+            Some(v) => {
+                let hot = if d.spins { 60.0 } else { 84.0 };
+                c.right(after + 12, line, &format!("{v:.0}°"), heat(x, f64::from(v), hot), false);
+            }
             None => c.right(after + 12, line, "—", t.dim, false),
         }
         if room < 7 {
@@ -456,9 +470,7 @@ pub fn disks(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
                     c.markable(app_name(&x.v.frame.apps[*i].key), (who, line, last - who, 1));
                 }
             }
-            // Commands such as waking up or flushing keep a disk busy without moving data.
-            None if d.busy.unwrap_or(0.0) >= 1.0 => _ = c.clip(who, line, "no data moved", room, t.label, false),
-            None => _ = c.put(who, line, "idle", t.dim, false),
+            None => _ = c.clip(who, line, quiet(d), room, if quiet(d) == "idle" { t.dim } else { t.label }, false),
         }
     }
 }
@@ -506,7 +518,7 @@ pub fn disk_details(c: &mut Canvas, x: &Context, area: (i32, i32, i32, i32)) {
         }
         let busy: Vec<_> = d.causes.iter().filter(|(_, r)| r.sum() > QUIET).collect();
         if busy.is_empty() {
-            c.put(who, line, if d.busy.unwrap_or(0.0) >= 1.0 { "no data moved" } else { "idle" }, t.dim, false);
+            c.put(who, line, quiet(d), t.dim, false);
         }
         let room = (left + w - 2 - who - 24).clamp(8, 24);
         for (k, (who_, r)) in busy.into_iter().take(each as usize).enumerate() {

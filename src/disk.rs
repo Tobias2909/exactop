@@ -13,9 +13,20 @@ pub struct Disk {
     pub model: Option<String>,
     pub size: u64,
     pub spins: bool,
-    /// Bytes moved, and milliseconds in which at least one request was running.
-    pub traffic: Option<Timed<(Bytes, u64)>>,
+    pub work: Option<Timed<Work>>,
     pub celsius: Option<f32>,
+}
+
+/// What a disk has done since the start.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Work {
+    pub bytes: Bytes,
+    /// Milliseconds in which at least one request was running.
+    pub busy: u64,
+    /// Milliseconds spent on telling an SSD which blocks are free.
+    pub trim: u64,
+    /// Milliseconds spent on making sure that written data is really stored.
+    pub flush: u64,
 }
 
 /// Layers on top of real disks would count the same traffic twice.
@@ -41,7 +52,7 @@ pub fn read(paths: &Paths, gauges: &mut Gauges) -> Vec<Disk> {
                 model: parse::read_trim(dir.join("device/model")),
                 size: parse::read_u64(dir.join("size"))? * 512,
                 spins: parse::read_u64(dir.join("queue/rotational")) == Some(1),
-                traffic: parse::read(dir.join("stat")).and_then(|t| counters(&t)).map(Timed::now),
+                work: parse::read(dir.join("stat")).and_then(|t| counters(&t)).map(Timed::now),
                 celsius: temperature(&dir.join("device"), gauges),
                 name,
             })
@@ -51,9 +62,12 @@ pub fn read(paths: &Paths, gauges: &mut Gauges) -> Vec<Disk> {
     disks
 }
 
-fn counters(stat: &str) -> Option<(Bytes, u64)> {
+fn counters(stat: &str) -> Option<Work> {
     let n: Vec<u64> = stat.split_ascii_whitespace().filter_map(|w| w.parse().ok()).collect();
-    Some((Bytes { read: n.get(2)? * 512, write: n.get(6)? * 512 }, *n.get(9)?))
+    // Old kernels do not have the last two.
+    let or0 = |i: usize| n.get(i).copied().unwrap_or(0);
+    let bytes = Bytes { read: n.get(2)? * 512, write: n.get(6)? * 512 };
+    Some(Work { bytes, busy: *n.get(9)?, trim: or0(14), flush: or0(16) })
 }
 
 /// NVMe disks always have a sensor. SATA disks only if `drivetemp` is already loaded.
@@ -112,8 +126,11 @@ mod tests {
 
     #[test]
     fn sectors_become_bytes() {
-        let stat = "  100 0 8 5 200 0 16 7 0 1234 12 0 0 0 0 0 0";
-        assert_eq!(counters(stat), Some((Bytes { read: 4096, write: 8192 }, 1234)));
+        let bytes = Bytes { read: 4096, write: 8192 };
+        let stat = "  100 0 8 5 200 0 16 7 0 1234 12 3 0 9 70 4 80";
+        assert_eq!(counters(stat), Some(Work { bytes, busy: 1234, trim: 70, flush: 80 }));
+        let old = "100 0 8 5 200 0 16 7 0 1234 12";
+        assert_eq!(counters(old), Some(Work { bytes, busy: 1234, trim: 0, flush: 0 }));
         assert_eq!(counters("1 2 3"), None);
     }
 }

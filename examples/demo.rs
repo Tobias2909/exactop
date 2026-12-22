@@ -122,6 +122,7 @@ fn frame(step: usize) -> Frame {
             io: (traffic[0] >= 0.0).then(|| [((259, disk as u32), rate)].into()),
             vram: bytes(vram),
             gpu: load[1] * now,
+            gpu_partly: false,
             pids: (0..count).map(|n| (2000 + 100 * i + 7 * n) as i32).collect(),
         });
     }
@@ -206,6 +207,7 @@ fn frame(step: usize) -> Frame {
             celsius,
             rate: Some(rate),
             busy: Some((rate.sum() / MB / 7.0).min(100.0)),
+            small_work: Default::default(),
             causes,
         });
     }

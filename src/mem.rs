@@ -96,7 +96,7 @@ pub struct Memory {
     pub kernel: u64,
     /// RAM that graphics drivers take for programs.
     pub graphics: u64,
-    /// Whether that is only the part of it that can be seen.
+    /// Whether that is only the part of it that can be seen, or that has no other owner.
     pub graphics_guessed: bool,
     /// RAM the kernel gives no owner for, usually allocated by drivers.
     pub unassigned: u64,
@@ -114,6 +114,8 @@ pub fn balance(info: &MemInfo, apps: u64, cached_by_apps: u64, driver: u64) -> M
     let named = info.anon + info.shared + unmapped + info.kernel + info.reserve + info.compressed + info.huge;
     let nobody = used.saturating_sub(named);
     let graphics = (info.graphics + driver).min(nobody);
+    // Less than the last digit on the screen is only the time between two readings.
+    let cut = info.graphics + driver > nobody + (5 << 20);
     let fixed = info.zram + info.huge + nobody;
     // Reading takes a few milliseconds, in which apps can grow past the total read before.
     let apps = apps.min(used.saturating_sub(fixed));
@@ -127,7 +129,7 @@ pub fn balance(info: &MemInfo, apps: u64, cached_by_apps: u64, driver: u64) -> M
         huge: info.huge,
         kernel: used.saturating_sub(fixed + apps),
         graphics,
-        graphics_guessed: driver > 0,
+        graphics_guessed: driver > 0 || cut,
         unassigned: nobody - graphics,
         cached_by_apps: cached_by_apps.min(cached),
         swap_total: info.swap_total,
@@ -185,6 +187,12 @@ mod tests {
         assert_eq!((nvidia.graphics, nvidia.unassigned, nvidia.graphics_guessed), (60, 110, true));
         let amd = balance(&MemInfo { graphics: 70, ..info() }, 300, 280, 0);
         assert_eq!((amd.graphics, amd.unassigned, amd.graphics_guessed), (70, 100, false));
+        // A driver can report more than is left without an owner. The rest is counted elsewhere.
+        let gib = |parts: u64| parts << 27;
+        let large = MemInfo { total: gib(16), free: gib(2), cached: gib(6), graphics: gib(5), ..MemInfo::default() };
+        assert!(!balance(&large, 0, 0, 0).graphics_guessed);
+        let more = balance(&MemInfo { graphics: gib(9), ..large }, 0, 0, 0);
+        assert_eq!((more.graphics, more.unassigned, more.graphics_guessed), (gib(8), 0, true));
         let most = balance(&info(), 300, 280, 9000);
         assert_eq!((most.graphics, most.unassigned, most.apps), (170, 0, 300));
         let text = "MemTotal: 100 kB\nMemFree: 1 kB\nCached: 5 kB\nAnonPages: 7 kB\nGPUActive: 3 kB\nGPUReclaim: 2 kB\n";

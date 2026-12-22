@@ -204,6 +204,7 @@ mod tests {
             io: None,
             vram: 0,
             gpu: 0.0,
+            gpu_partly: false,
             pids: vec![child.id() as i32],
         };
         let frame = Frame { apps: vec![app], ..Frame::default() };

@@ -2,6 +2,7 @@
 use crate::Timed;
 use crate::apps::Kind;
 use crate::cgroup::{Group, GroupMem};
+use crate::disk::Work;
 use crate::gpu::Gpu;
 use crate::mem::{self, Memory};
 use crate::parse::{Bytes, Dev};
@@ -44,6 +45,8 @@ pub struct App {
     pub vram: u64,
     /// Estimated share of the graphics card in percent.
     pub gpu: f64,
+    /// The driver does not tell about all of its programs, so `vram` and `gpu` can be too low.
+    pub gpu_partly: bool,
     pub pids: Vec<i32>,
 }
 
@@ -72,6 +75,17 @@ pub enum Cause {
     Unassigned,
 }
 
+/// What can keep a disk busy while hardly any data moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SmallWork {
+    /// Telling an SSD which blocks are free.
+    Trim,
+    /// Programs that want little data to be stored at once, which makes the disk confirm it.
+    Saves,
+    #[default]
+    Requests,
+}
+
 #[derive(Clone, Debug)]
 pub struct DiskUse {
     pub name: String,
@@ -82,6 +96,7 @@ pub struct DiskUse {
     pub rate: Option<Rate>,
     /// Share of the time with at least one request running, in percent.
     pub busy: Option<f64>,
+    pub small_work: SmallWork,
     /// Who caused the traffic, biggest first. Adds up to `rate`.
     pub causes: Vec<(Cause, Rate)>,
 }
@@ -158,6 +173,7 @@ fn place<'a>(apps: &mut Vec<App>, index: &mut HashMap<&'a str, usize>, name: &'a
             io: None,
             vram: 0,
             gpu: 0.0,
+            gpu_partly: false,
             pids: Vec::new(),
         });
         apps.len() - 1
@@ -327,6 +343,9 @@ impl Frame {
                     self.apps[*i].gpu += gpu.percent_of(*pid);
                 }
             }
+            for i in gpu.hidden.iter().filter_map(|pid| owner.get(pid)) {
+                self.apps[*i].gpu_partly = true;
+            }
         }
         self.gpus = now.gpus.clone();
     }
@@ -397,23 +416,30 @@ impl Frame {
                 celsius: disk.celsius,
                 rate: None,
                 busy: None,
+                small_work: SmallWork::default(),
                 causes: Vec::new(),
             };
-            if let (Some(new), Some(old)) = (disk.traffic, old.and_then(|d| d.traffic)) {
-                let rate = |f: fn(&(Bytes, u64)) -> u64| {
+            if let (Some(new), Some(old)) = (disk.work, old.and_then(|d| d.work)) {
+                let rate = |f: fn(&Work) -> u64| {
                     per_second(
                         Timed { at: new.at, value: f(&new.value) },
                         Some(Timed { at: old.at, value: f(&old.value) }),
                         before.at,
                     )
                 };
-                let own = Rate { read: rate(|v| v.0.read), write: rate(|v| v.0.write) };
+                let own = Rate { read: rate(|v| v.bytes.read), write: rate(|v| v.bytes.write) };
                 let rest = own.minus(sum);
                 if rest.sum() > 0.0 {
                     mine.push((Cause::Unassigned, rest));
                 }
                 use_.rate = Some(Rate { read: own.read.max(sum.read), write: own.write.max(sum.write) });
-                use_.busy = Some((rate(|v| v.1) / 10.0).min(100.0));
+                use_.busy = Some((rate(|v| v.busy) / 10.0).min(100.0));
+                let (trim, flush) = (rate(|v| v.trim), rate(|v| v.flush));
+                use_.small_work = match () {
+                    _ if trim > flush => SmallWork::Trim,
+                    _ if flush > 0.0 => SmallWork::Saves,
+                    _ => SmallWork::Requests,
+                };
             }
             mine.sort_by(|a, b| b.1.sum().total_cmp(&a.1.sum()));
             use_.causes = mine;

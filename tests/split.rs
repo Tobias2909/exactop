@@ -1,8 +1,8 @@
 //! The rules for splitting totals, checked on made-up samples.
 use exactop::apps::Kind;
 use exactop::cgroup::{Group, GroupMem};
-use exactop::disk::Disk;
-use exactop::frame::{Cause, Frame, Rate};
+use exactop::disk::{Disk, Work};
+use exactop::frame::{Cause, Frame, Rate, SmallWork};
 use exactop::mem::MemInfo;
 use exactop::parse::Bytes;
 use exactop::sample::{AppName, Sample, Sampler};
@@ -64,7 +64,7 @@ fn sample(at: Instant, rows: &[Row], disk: u64) -> Sample {
             size: 0,
             spins: false,
             celsius: None,
-            traffic: Some(Timed { at, value: (Bytes { read: 0, write: disk * MB }, 0) }),
+            work: Some(Timed { at, value: Work { bytes: Bytes { read: 0, write: disk * MB }, ..Work::default() } }),
         }],
         driver: 0,
         net: Vec::new(),
@@ -118,6 +118,20 @@ fn a_group_that_was_created_again_does_not_go_backwards() {
     let before = [row("", 1, None, false, 0, (0, 0), None), row("/app", 2, Some(0), true, 90_000, (0, 0), None)];
     let now = [row("", 1, None, false, 300, (0, 0), None), row("/app", 7, Some(0), true, 300, (0, 0), None)];
     assert!((frame(&before, &now, (0, 0)).apps[0].cpu - 0.3).abs() < 1e-6);
+}
+
+#[test]
+fn a_disk_says_what_keeps_it_busy_without_moving_much() {
+    let start = Instant::now();
+    for (trim, flush, expected) in [(250, 70, SmallWork::Trim), (10, 70, SmallWork::Saves), (0, 0, SmallWork::Requests)] {
+        let (mut before, mut now) = (sample(start, &[], 0), sample(start + Duration::from_secs(1), &[], 0));
+        // What was done long ago does not matter.
+        before.disks[0].work.as_mut().unwrap().value = Work { trim: 9_000, flush: 1_000, ..Work::default() };
+        now.disks[0].work.as_mut().unwrap().value =
+            Work { busy: 320, trim: 9_000 + trim, flush: 1_000 + flush, ..Work::default() };
+        let disk = &Frame::between(&before, &now).disks[0];
+        assert_eq!((disk.busy.unwrap().round(), disk.small_work), (32.0, expected));
+    }
 }
 
 #[test]

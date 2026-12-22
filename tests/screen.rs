@@ -3,6 +3,8 @@ use exactop::Paths;
 use exactop::canvas::{Canvas, Click};
 use exactop::collect::{Collector, ProcessUse};
 use exactop::config::Config;
+use exactop::frame::{Cause, Rate, SmallWork};
+use exactop::gpu::Gpu;
 use exactop::history::History;
 use exactop::term::Key;
 use exactop::ui::{Action, Ui, View};
@@ -263,6 +265,68 @@ fn every_app_and_process_can_be_scrolled_to() {
         let missing: Vec<_> = v.processes.iter().filter(|p| tab && !seen.contains(&p.pid.to_string())).collect();
         assert!(missing.is_empty(), "{key:?}: {} of {} processes were never shown", missing.len(), v.processes.len());
     }
+}
+
+/// What is not known, only partly known or too little must not look like something else.
+#[test]
+fn unknown_and_small_values_say_so() {
+    let (mut v, app) = with_games();
+    let gib = 1_u64 << 30;
+    let at = v.frame.apps.iter().position(|a| a.name == app).unwrap();
+    let key = v.frame.apps[at].key.clone();
+    v.frame.gpus = vec![Gpu { percent: Some(50), vram_used: Some(9 * gib), vram_total: Some(16 * gib), ..Gpu::default() }];
+    v.frame.apps.iter_mut().for_each(|a| (a.vram, a.gpu, a.cached) = (0, 0.0, 0));
+    v.frame.apps[at].cached = gib / 4;
+    v.processes.iter_mut().for_each(|p| p.cached = 3 * gib);
+    let line = |v: &View, what: &str| {
+        let list = text(&mut ui(), v);
+        let found = list.iter().find(|l| l.contains(what)).unwrap_or_else(|| panic!("no {what:?} in {list:#?}"));
+        found.split_whitespace().map(String::from).collect::<Vec<_>>()
+    };
+    let shows = |v: &View, what: &str, text: &str| line(v, what).iter().any(|w| w == text);
+    // A program cannot have more of its app's cache than there is.
+    assert!(shows(&v, " 9000001 ", "~0.25") && !shows(&v, " 9000001 ", "~3.00"));
+    // Nothing is known about its use of the card, then only about a part of it.
+    let name = format!("● {app} ");
+    assert!(!shows(&v, &name, "—"));
+    v.frame.apps[at].gpu_partly = true;
+    v.frame.gpus[0].hidden = [9_000_001].into();
+    let unknown = |v: &View, what: &str| line(v, what).iter().filter(|w| *w == "—").count();
+    let traffic = if v.frame.apps[at].io.is_none() { 2 } else { 0 };
+    assert_eq!((unknown(&v, &name), unknown(&v, " 9000001 ")), (2 + traffic, 4));
+    v.frame.apps[at].vram = 3 * gib;
+    assert!(shows(&v, &name, "~3.00"));
+
+    // Too little for a number is also too little for a bar.
+    v.frame.apps[at].gpu_partly = false;
+    let bars = |v: &View| {
+        let c = ui().draw(Some(v), None, 223, 57);
+        let (from, y) = (place(&c, " GPU ", 27).0 as usize, place(&c, &name, 27).1);
+        c.row(y)[from + 1..from + 7].iter().map(|c| c.fg).collect::<Vec<_>>()
+    };
+    let none = bars(&v);
+    v.frame.apps[at].gpu = 0.4;
+    assert_eq!(bars(&v), none);
+    v.frame.apps[at].gpu = 0.6;
+    assert_ne!(bars(&v), none);
+
+    // A disk that works without moving much says what it does.
+    assert_eq!(v.processes.iter().find(|p| p.pid == 9_000_001).unwrap().app, key);
+    for (work, says) in [(SmallWork::Trim, "TRIM"), (SmallWork::Saves, "small saves"), (SmallWork::Requests, "small requests")] {
+        for d in &mut v.frame.disks {
+            (d.rate, d.busy, d.small_work) = (Some(Rate { read: 0.0, write: 4e4 }), Some(32.0), work);
+            d.causes = vec![(Cause::Unassigned, Rate { read: 0.0, write: 4e4 })];
+        }
+        if !v.frame.disks.is_empty() {
+            place(&ui().draw(Some(&v), None, 223, 57), says, 15);
+        }
+    }
+
+    // Without zram there is no line for it.
+    v.frame.mem.as_mut().unwrap().zram = gib;
+    assert!(text(&mut ui(), &v).iter().any(|l| l.contains("● zram ")));
+    v.frame.mem.as_mut().unwrap().zram = 0;
+    assert!(!text(&mut ui(), &v).iter().any(|l| l.contains("● zram ")));
 }
 
 /// Where a text is on the screen.

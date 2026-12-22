@@ -2,7 +2,7 @@
 use exactop::Paths;
 use exactop::amd::Amd;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -136,6 +136,23 @@ fn programs_get_their_load_and_memory_once() {
     tree.open(500, 4, CARD, 10, 100, ms(1));
     let third = amd.read(&tree.paths(), &[100, 200, 300, 500]);
     assert_eq!(third[0].vram_by_pid[&500], 100 << 10);
+}
+
+#[test]
+fn a_program_only_root_can_look_into_is_not_known() {
+    let tree = tree("amd-hidden");
+    tree.open(100, 5, CARD, 7, 1024, Duration::ZERO);
+    tree.open(200, 5, CARD, 8, 1024, Duration::ZERO);
+    let folder = tree.0.join("proc/200/fd");
+    let allow = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
+    let mut amd = Amd::find(&tree.paths()).unwrap();
+    // 300 does not exist any more, which is something else.
+    for _ in 0..2 {
+        let gpu = &amd.read(&tree.paths(), &[100, 200, 300])[0];
+        assert_eq!((gpu.hidden.clone(), gpu.vram_by_pid.len()), ([200].into(), 1));
+    }
+    allow(0o700);
 }
 
 #[test]

@@ -46,8 +46,8 @@ pub struct Row {
     /// A single process: its cached files are often shared with others, and the kernel counts
     /// swapping as disk traffic for it. Both are only estimates.
     pub process: bool,
-    /// Only the part of the memory that can be seen.
-    pub guess: bool,
+    /// The column in which only a part can be seen.
+    pub partly: Option<usize>,
 }
 
 impl Default for Row {
@@ -64,7 +64,7 @@ impl Default for Row {
             values: [Some(0.0); COLUMNS],
             spark: None,
             process: false,
-            guess: false,
+            partly: None,
         }
     }
 }
@@ -278,15 +278,17 @@ fn one(c: &mut Canvas, t: &Theme, row: &Row, places: &[Place], left: i32, y: i32
             continue;
         };
         let value = row.values[column];
-        if let (Some(top), true) = (top, p.bar > 0) {
-            let color = t.columns.map_or(row.color, |c| if row.child { t.soft(c[column], 0.3) } else { c[column] });
-            c.bar(t, p.x, y, p.bar, value.unwrap_or(0.0) / top.values[column], color);
-        }
         let mut text = value.map_or("—".to_string(), |v| text(column, v, row.process || column == GPU));
-        if row.guess && column == USED && text != "·" {
+        let quiet = text == "·" || text == "—";
+        if row.partly == Some(column) && !quiet {
             text.insert(0, '~');
         }
-        let quiet = text == "·" || text == "—";
+        if let (Some(top), true) = (top, p.bar > 0) {
+            let color = t.columns.map_or(row.color, |c| if row.child { t.soft(c[column], 0.3) } else { c[column] });
+            // What is too little for a number is too little for a bar.
+            let share = if quiet { 0.0 } else { value.unwrap_or(0.0) / top.values[column] };
+            c.bar(t, p.x, y, p.bar, share, color);
+        }
         c.right(p.end, y, &text, if quiet { t.dim } else { ink }, false);
     }
 }

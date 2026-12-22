@@ -546,11 +546,12 @@ impl Ui {
                         Some(a.cached as f64),
                         a.swap.map(|s| s as f64),
                         Some(100.0 * a.cpu / x.threads()),
-                        Some(a.gpu),
-                        Some(a.vram as f64),
+                        (a.gpu > 0.0 || !a.gpu_partly).then_some(a.gpu),
+                        (a.vram > 0 || !a.gpu_partly).then_some(a.vram as f64),
                         io.map(|r| r.read),
                         io.map(|r| r.write),
                     ],
+                    partly: a.gpu_partly.then_some(VRAM),
                     ..Row::default()
                 };
                 let list = processes.get(a.key.as_str()).map_or(&[][..], Vec::as_slice);
@@ -592,7 +593,7 @@ impl Ui {
         kernel.values[CPU] = Some(100.0 * f.cpu.by_kernel / x.threads());
         let mut driver = Row::line("graphics driver", t.graphics);
         driver.values[USED] = Some(mem.graphics as f64);
-        driver.guess = mem.graphics_guessed;
+        driver.partly = mem.graphics_guessed.then_some(USED);
         let mut open = Row::line("unassigned", t.unassigned);
         open.values[USED] = Some(mem.unassigned as f64);
         open.values[CACHED] = Some((mem.cached - mem.cached_by_apps) as f64);
@@ -614,17 +615,18 @@ impl Ui {
         ];
         let title = if all { "All processes" } else { "Apps" };
         let has_driver = mem.graphics > 0 || !f.gpus.is_empty();
+        let zram = (mem.zram > 0).then_some(zram);
         let fixed = if area.3 >= 16 {
-            [Some(gone), Some(zram), Some(kernel), has_driver.then_some(driver), Some(open)].into_iter().flatten().collect()
+            [Some(gone), zram, Some(kernel), has_driver.then_some(driver), Some(open)].into_iter().flatten().collect()
         } else {
             // In a small window every line counts.
             rest.values = gone.values;
             if has_driver {
                 kernel.name = "kernel, graphics driver".into();
                 kernel.values[USED] = kernel.values[USED].zip(driver.values[USED]).map(|(a, b)| a + b);
-                kernel.guess = driver.guess;
+                kernel.partly = driver.partly;
             }
-            vec![zram, kernel, open]
+            zram.into_iter().chain([kernel, open]).collect()
         };
         let around = Around { title, wide: all, rest, fixed, total };
         self.list.draw(c, x, area, frozen, groups, around);
@@ -645,10 +647,10 @@ impl Ui {
         }
         let rows = programs.into_iter().map(|same| {
             let program = &same[0].program;
-            let mut row = process(x, same[0]);
+            let mut row = process(x, same[0], app.values[CACHED]);
             if same.len() > 1 {
                 for p in &same[1..] {
-                    for (sum, value) in row.values.iter_mut().zip(process(x, p).values) {
+                    for (sum, value) in row.values.iter_mut().zip(process(x, p, None).values) {
                         *sum = sum.zip(value).map(|(a, b)| a + b).or(*sum).or(value);
                     }
                 }
@@ -679,7 +681,7 @@ impl Ui {
     /// The single processes of one app.
     fn processes(&mut self, c: &mut Canvas, x: &Context, area: (i32, i32, i32, i32), frozen: bool, app: &App) {
         let t = x.t;
-        let rows = x.v.processes.iter().filter(|p| p.app == app.key).map(|p| process(x, p));
+        let rows = x.v.processes.iter().filter(|p| p.app == app.key).map(|p| process(x, p, Some(app.cached as f64)));
         let groups: Vec<Group> = rows.map(|row| Group { row, children: Vec::new() }).collect();
         let io = app.traffic().unwrap_or_default();
         let cpu = 100.0 * app.cpu / x.threads();
@@ -832,8 +834,13 @@ fn top_panels(c: &mut Canvas, x: &Context) -> (i32, Option<usize>) {
 /// From where on a program gets a line of its own below its app: bytes, percent, bytes per second.
 const LARGE: [(usize, f64); 6] = [(USED, 2.5e8), (CPU, 1.0), (GPU, 5.0), (VRAM, 2.5e8), (READ, 5e6), (WRITE, 5e6)];
 
-fn process(x: &Context, p: &ProcessUse) -> Row {
-    let gpu = |f: fn(&crate::gpu::Gpu, i32) -> f64| Some(x.v.frame.gpus.first().map_or(0.0, |g| f(g, p.pid)));
+/// `cached` is what its app has. A process often uses files that count for another app, but
+/// its part of this one cannot be larger than the whole.
+fn process(x: &Context, p: &ProcessUse, cached: Option<f64>) -> Row {
+    let gpu = |f: fn(&crate::gpu::Gpu, i32) -> f64| match x.v.frame.gpus.first() {
+        Some(g) if g.hidden.contains(&p.pid) => None,
+        g => Some(g.map_or(0.0, |g| f(g, p.pid))),
+    };
     Row {
         key: p.pid.to_string(),
         name: format!("{} {}", p.program, p.arguments).trim_end().to_string(),
@@ -842,7 +849,7 @@ fn process(x: &Context, p: &ProcessUse) -> Row {
         process: true,
         values: [
             Some(p.used as f64),
-            Some(p.cached as f64),
+            Some((p.cached as f64).min(cached.unwrap_or(f64::MAX))),
             Some(p.swap as f64),
             p.cpu.map(|v| 100.0 * v / x.threads()),
             gpu(|g, pid| g.percent_of(pid)),
@@ -855,7 +862,7 @@ fn process(x: &Context, p: &ProcessUse) -> Row {
 }
 
 fn help(c: &mut Canvas, t: &Theme) {
-    const TEXT: [(&str, &str); 30] = [
+    const TEXT: [(&str, &str); 31] = [
         ("used", "RAM the programs themselves occupy. Only closing them frees it."),
         ("cached", "Files the kernel keeps in RAM for speed. It drops them when RAM is needed."),
         ("swap", "Memory moved out of the way. With zram it is compressed and stays in RAM."),
@@ -870,7 +877,8 @@ fn help(c: &mut Canvas, t: &Theme) {
         ("—", "Not known. exactop never shows an old value instead."),
         ("CPU %", "Of the whole processor. 100% means every thread is busy."),
         ("×8", "The number of processes."),
-        ("busy", "How much of the time a disk was working."),
+        ("busy", "How much of the time a disk was working. Small saves and TRIM take time, but"),
+        ("", "move hardly any data. TRIM tells an SSD which blocks are free again."),
         ("system services", "The kernel counts their disk traffic only together."),
         ("", ""),
         ("Space", "Freeze the whole screen. Recording goes on in the background."),
