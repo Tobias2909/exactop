@@ -5,7 +5,7 @@ mod table;
 
 use crate::canvas::{Canvas, Click, Spot, clicked, width};
 use crate::collect::{Places, ProcessUse, Update};
-use crate::config::Config;
+use crate::config::{BLOCKS, Config, NETWORK};
 use crate::frame::{App, Cause, Frame, Rate};
 use crate::history::{AppPoint, History};
 use crate::term::Key;
@@ -277,6 +277,15 @@ impl Ui {
                 self.list.sort_again();
             }
             Key::Char('f') => self.enlarge(!self.whole),
+            Key::Char(number @ '1'..='6') => {
+                let block = number as usize - '1' as usize;
+                // Over the whole page no block can be seen, so there it only makes sense to show it.
+                let show = self.whole || self.config.is_hidden(block);
+                if let Err(e) = self.config.show_block(block, show) {
+                    self.problem = Some(format!("the choice could not be saved: {e}"));
+                }
+                self.enlarge(false);
+            }
             Key::Char('t') => {
                 self.theme = (self.theme + 1) % self.themes.len();
                 if let Err(e) = self.config.save_theme(&self.themes[self.theme].name) {
@@ -355,7 +364,7 @@ impl Ui {
         let x = Context { t: &t, v, config: &config, colors: &colors };
         self.header(&mut c, &x, frozen);
 
-        let y = if self.whole { 1 } else { top_panels(&mut c, &x) };
+        let (y, missing) = if self.whole { (1, None) } else { top_panels(&mut c, &x) };
         let area = (0, y, w, h - 1 - y);
         match self.mode.clone() {
             Mode::Apps => self.apps(&mut c, &x, area, frozen.is_some(), false),
@@ -363,7 +372,7 @@ impl Ui {
             Mode::App(key) => self.details(&mut c, &x, area, frozen.is_some(), &key),
             Mode::Disks => panels::disk_details(&mut c, &x, area),
         }
-        self.footer(&mut c, &t, frozen.is_some());
+        self.footer(&mut c, &t, frozen.is_some(), missing);
         c.texts_markable();
         if let Some(name) = self.marked() {
             c.mark(&t, &name);
@@ -400,9 +409,23 @@ impl Ui {
         }
     }
 
-    fn footer(&self, c: &mut Canvas, t: &Theme, frozen: bool) {
+    /// `missing` is a block that should be shown but does not fit.
+    fn footer(&self, c: &mut Canvas, t: &Theme, frozen: bool, missing: Option<usize>) {
         let y = c.h - 1;
         let button = |c: &mut Canvas, x: i32, key: &str, text: &str| {
+            if key == NUMBERS {
+                // Each number is a button of its own that is lit while its block is shown.
+                for i in 0..BLOCKS.len() as i32 {
+                    let shown = !self.config.is_hidden(i as usize);
+                    let at = x + 2 * i;
+                    c.put(at, y, &format!(" {} ", i + 1), if shown { t.on(t.main[1], t.ink) } else { t.label }, shown);
+                    if shown {
+                        c.shade(at, y, 3, t.main[1]);
+                    }
+                    c.click((at, y, 3, 1), Click::Press(Key::Char(char::from(b'1' + i as u8))));
+                }
+                return c.put(x + width(NUMBERS) + 3, y, text, t.label, false);
+            }
             let end = c.put(x, y, &format!(" {key} "), t.on(t.main[1], t.ink), true);
             c.shade(x, y, end - x, t.main[1]);
             let last = c.put(end + 1, y, text, t.label, false);
@@ -448,6 +471,7 @@ impl Ui {
             (self.mode != Mode::Disks).then_some(("s", "sort")),
             Some(("d", if self.mode == Mode::Disks { "apps" } else { "disks" })),
             Some(("f", if self.whole { "show panels" } else { "whole page" })),
+            Some((NUMBERS, "blocks")),
             Some(("r", refresh.as_str())),
             Some(("t", theme.as_str())),
             Some(("?", "help")),
@@ -456,17 +480,19 @@ impl Ui {
         let mut keys: Vec<(&str, &str)> = keys.into_iter().flatten().collect();
         let long = |keys: &[(&str, &str)], gap: i32| keys.iter().map(|(k, t)| width(k) + width(t) + 3 + gap).sum::<i32>();
         // The help lists all of them, so the less common ones may go.
-        for less in ["r", "← →", "f", "s", "d", "/"] {
-            if long(&keys, 1) > c.w - 2 {
+        let problem = self.problem.clone().or(missing.map(|i| format!("no room for {} {}", i + 1, BLOCKS[i])));
+        let room = c.w - 2 - problem.as_ref().map_or(0, |p| width(p).min(50) + 1);
+        for less in ["r", "← →", NUMBERS, "f", "s", "d", "/"] {
+            if long(&keys, 1) > room {
                 keys.retain(|(key, _)| *key != less);
             }
         }
-        let gap = (1..=3).rev().find(|gap| long(&keys, *gap) <= c.w - 2).unwrap_or(1);
+        let gap = (1..=3).rev().find(|gap| long(&keys, *gap) <= room).unwrap_or(1);
         let mut x = 2;
         for (key, text) in keys {
             x = button(c, x, key, text) + gap;
         }
-        if let Some(problem) = &self.problem {
+        if let Some(problem) = &problem {
             c.clip(x, y, problem, c.w - x - 1, t.heat[4], true);
         }
     }
@@ -541,6 +567,9 @@ impl Ui {
         let mut kernel = Row::line("kernel", t.kernel);
         kernel.values[USED] = Some((mem.kernel + mem.huge) as f64);
         kernel.values[CPU] = Some(100.0 * f.cpu.by_kernel / x.threads());
+        let mut driver = Row::line("graphics driver", t.graphics);
+        driver.values[USED] = Some(mem.graphics as f64);
+        driver.guess = mem.graphics_guessed;
         let mut open = Row::line("unassigned", t.unassigned);
         open.values[USED] = Some(mem.unassigned as f64);
         open.values[CACHED] = Some((mem.cached - mem.cached_by_apps) as f64);
@@ -561,13 +590,19 @@ impl Ui {
             Some(disks.write),
         ];
         let title = if all { "All processes" } else { "Apps" };
-        let mut fixed = vec![zram, kernel, open];
-        if area.3 >= 16 {
-            fixed.insert(0, gone);
+        let has_driver = mem.graphics > 0 || !f.gpus.is_empty();
+        let fixed = if area.3 >= 16 {
+            [Some(gone), Some(zram), Some(kernel), has_driver.then_some(driver), Some(open)].into_iter().flatten().collect()
         } else {
             // In a small window every line counts.
             rest.values = gone.values;
-        }
+            if has_driver {
+                kernel.name = "kernel, graphics driver".into();
+                kernel.values[USED] = kernel.values[USED].zip(driver.values[USED]).map(|(a, b)| a + b);
+                kernel.guess = driver.guess;
+            }
+            vec![zram, kernel, open]
+        };
         let around = Around { title, wide: all, rest, fixed, total };
         self.list.draw(c, x, area, frozen, groups, around);
     }
@@ -703,23 +738,72 @@ fn share_colors(colors: &mut HashMap<String, usize>, ranked: &[(f64, &str)]) {
     }
 }
 
-/// Everything but the list. Returns the line below.
-fn top_panels(c: &mut Canvas, x: &Context) -> i32 {
+/// The button with the numbers of all blocks.
+const NUMBERS: &str = "1 2 3 4 5 6";
+
+/// A block, the least width it needs and how much of the rest it gets.
+type Share = (usize, i32, i32);
+
+/// How wide every block of a row gets. Those at the end go first if there is not enough room.
+fn divide(row: &mut Vec<Share>, w: i32) -> Vec<i32> {
+    while row.iter().map(|b| b.1 + 1).sum::<i32>() - 1 > w && row.len() > 1 {
+        row.pop();
+    }
+    let mut room = w - row.len() as i32 + 1;
+    let mut fixed = None;
+    if let Some(at) = row.iter().position(|b| b.0 == TEMPERATURES).filter(|_| row.len() > 1) {
+        // With bars it needs 55 characters. What lies between would only be empty.
+        let (_, least, part) = row[at];
+        let extra = room - row.iter().map(|b| b.1).sum::<i32>();
+        let share = least + extra * part / row.iter().map(|b| b.2).sum::<i32>();
+        let wide = if share >= 46 { share.max(55) } else { least };
+        room -= wide;
+        fixed = Some((at, wide));
+    }
+    let open = |i: &usize| fixed.is_none_or(|(at, _)| at != *i);
+    let sum = |f: fn(&Share) -> i32| (0..row.len()).filter(open).map(|i| f(&row[i])).sum::<i32>();
+    let (least, parts) = (sum(|b| b.1), sum(|b| b.2).max(1));
+    let mut wide: Vec<i32> = (0..row.len())
+        .map(|i| match fixed {
+            Some((at, wide)) if at == i => wide,
+            _ => row[i].1 + (room - least) * row[i].2 / parts,
+        })
+        .collect();
+    // What rounding leaves over goes to the last one.
+    if let Some(last) = (0..row.len()).rfind(open) {
+        wide[last] += w - row.len() as i32 + 1 - wide.iter().sum::<i32>();
+    }
+    wide
+}
+
+const TEMPERATURES: usize = 3;
+
+/// The blocks that are not hidden. Returns the line below and a block without enough room.
+fn top_panels(c: &mut Canvas, x: &Context) -> (i32, Option<usize>) {
+    type Draw = fn(&mut Canvas, &Context, i32, i32, i32, i32);
+    const DRAW: [Draw; 6] = [panels::memory, panels::cpu, panels::gpu, panels::sensors, panels::disks, panels::network];
+    const ROWS: [&[Share]; 2] =
+        [&[(0, 55, 1), (1, 54, 1)], &[(2, 32, 36), (TEMPERATURES, 30, 27), (4, 43, 55), (NETWORK, 26, 11)]];
     let (w, h) = (c.w, c.h);
     let (first, second) = if h >= 50 { (14, 12) } else { (11, 9) };
-    let half = (w - 1) / 2;
-    panels::memory(c, x, 0, 1, half, first);
-    panels::cpu(c, x, half + 1, 1, w - half - 1, first);
-    let y = 1 + first;
-    let gpu = if x.v.frame.gpus.is_empty() { 0 } else { (w * 66 / 223).max(32) };
-    let temps = if w >= 180 { 57 } else { 30 };
-    let at = if gpu > 0 { gpu + 1 } else { 0 };
-    if gpu > 0 {
-        panels::gpu(c, x, 0, y, gpu, second);
+    let (mut y, mut missing) = (1, None);
+    for (row, high) in ROWS.into_iter().zip([first, second]) {
+        let there = |b: &&Share| !x.config.is_hidden(b.0) && (b.0 != 2 || !x.v.frame.gpus.is_empty());
+        let mut row: Vec<Share> = row.iter().filter(there).copied().collect();
+        if row.is_empty() {
+            continue;
+        }
+        let last = row[row.len() - 1].0;
+        let wide = divide(&mut row, w);
+        missing = missing.or(row.iter().all(|b| b.0 != last).then_some(last));
+        let mut left = 0;
+        for ((block, ..), wide) in row.iter().zip(wide) {
+            DRAW[*block](c, x, left, y, wide, high);
+            left += wide + 1;
+        }
+        y += high;
     }
-    panels::sensors(c, x, at, y, temps, second);
-    panels::disks(c, x, at + temps + 1, y, w - at - temps - 1, second);
-    y + second
+    (y, missing)
 }
 
 /// From where on a program gets a line of its own below its app: bytes, percent, bytes per second.
@@ -748,13 +832,14 @@ fn process(x: &Context, p: &ProcessUse) -> Row {
 }
 
 fn help(c: &mut Canvas, t: &Theme) {
-    const TEXT: [(&str, &str); 28] = [
+    const TEXT: [(&str, &str); 30] = [
         ("used", "RAM the programs themselves occupy. Only closing them frees it."),
         ("cached", "Files the kernel keeps in RAM for speed. It drops them when RAM is needed."),
         ("swap", "Memory moved out of the way. With zram it is compressed and stays in RAM."),
         ("zram", "The RAM that compressed swap takes. It is part of \"used\"."),
         ("closed apps", "What programs left behind that have ended. Mostly files kept in RAM."),
         ("kernel", "RAM and CPU time of the kernel that belong to no app."),
+        ("graphics driver", "RAM it takes for the programs that use the graphics card."),
         ("unassigned", "In use, but the kernel does not say by whom. Often drivers."),
         ("~", "An estimate. The graphics driver only takes samples per program. Processes can"),
         ("", "share cached files, and the kernel counts their swapping as disk traffic."),
@@ -769,6 +854,7 @@ fn help(c: &mut Canvas, t: &Theme) {
         ("mouse", "Click anything to mark or unmark it. Buttons and column titles work too."),
         ("↑ ↓ Enter", "Select a line, which keeps the order, and open its app. Or click it twice."),
         ("f", "The lower panel over the whole page. Or click its title twice."),
+        ("1 to 6", "Hide or show a block. Or click its number in the title or at the bottom."),
         ("Page ↑ ↓, wheel", "Scroll. Hold Shift to select text with the mouse."),
         ("← →", "One line for equal programs, or one each. For the selected app or for all."),
         ("Tab", "Every single process below its app, instead of only the large programs."),
@@ -778,11 +864,14 @@ fn help(c: &mut Canvas, t: &Theme) {
         ("t", "Next theme. Own ones go to ~/.config/exactop/themes/."),
         ("Esc", "Unmark, or go back."),
     ];
-    let (w, h) = (104, TEXT.len() as i32 + 4);
+    let lines = TEXT.len() as i32;
+    // An empty line above and below, if there is room for it.
+    let edge = if c.h >= lines + 4 { 2 } else { 1 };
+    let (w, h) = (104, lines + 2 * edge);
     let (x, y) = ((c.w - w) / 2, (c.h - h) / 2);
     c.card(t, x, y, w, h, "Help", "any key closes this", &t.main);
     let mut striped = false;
-    for (line, (name, text)) in (y + 2..).zip(TEXT) {
+    for (line, (name, text)) in (y + edge..).zip(TEXT) {
         // A second line belongs to the name above it.
         striped = if text.is_empty() { false } else { striped != !name.is_empty() };
         if striped {
@@ -797,6 +886,21 @@ fn help(c: &mut Canvas, t: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocks_always_fill_the_width() {
+        let all = [(2, 32, 36), (TEMPERATURES, 30, 27), (4, 43, 55), (NETWORK, 26, 11)];
+        for w in SMALLEST.0..400 {
+            for choice in 1..16 {
+                let mut row: Vec<Share> = (0..4).filter(|i| choice & (1 << i) != 0).map(|i| all[i]).collect();
+                let count = row.len();
+                let wide = divide(&mut row, w);
+                assert_eq!(wide.iter().sum::<i32>() + wide.len() as i32 - 1, w, "{row:?}");
+                assert!(wide.iter().zip(&row).all(|(wide, block)| *wide >= block.1), "{row:?} at {w}: {wide:?}");
+                assert!(row.len() == count || w < 134, "{count} blocks have to fit into {w}");
+            }
+        }
+    }
 
     #[test]
     fn a_large_new_app_always_gets_a_color() {

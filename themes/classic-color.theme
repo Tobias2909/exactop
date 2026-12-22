@@ -24,3 +24,4 @@ memory = #b583f5 #9a68e8 #7655b8
 disks = #4fbf67 #7cc95f #b9d458
 temperatures = #f0983a #e88a3c #3fc1c9
 fans = #3fc1c9
+network = #ee82b8 #f094a0 #f2ac88

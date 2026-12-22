@@ -66,6 +66,8 @@ fn sample(at: Instant, rows: &[Row], disk: u64) -> Sample {
             celsius: None,
             traffic: Some(Timed { at, value: (Bytes { read: 0, write: disk * MB }, 0) }),
         }],
+        driver: 0,
+        net: Vec::new(),
         temperatures: Vec::new(),
         fans: Vec::new(),
         gpus: Vec::new(),
@@ -158,6 +160,47 @@ fn traffic_of_a_slice_belongs_to_the_only_app_in_it() {
         assert!(f.apps.iter().all(|a| a.traffic().is_none()));
         assert_eq!(f.disks[0].causes, vec![(Cause::Together("x".into()), all)]);
     }
+}
+
+#[test]
+fn network_traffic_is_counted_per_connection() {
+    let root = std::env::temp_dir().join(format!("exactop-net-{}", std::process::id()));
+    let paths = Paths { proc: root.clone(), sys: root.clone() };
+    let write = |name: &str, file: &str, text: &str| {
+        let file = root.join("class/net").join(name).join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    let connection = |name: &str, kind: &str, carrier: &str, speed: &str, rx: u64, tx: u64| {
+        write(name, "device/x", "");
+        write(name, "uevent", &format!("{kind}INTERFACE={name}\n"));
+        write(name, "carrier", carrier);
+        write(name, "speed", speed);
+        write(name, "statistics/rx_bytes", &rx.to_string());
+        write(name, "statistics/tx_bytes", &tx.to_string());
+    };
+    connection("enp1s0", "", "0", "-1", 5, 5);
+    connection("enp2s0", "", "1", "2500", 1000, 500);
+    connection("wlan0", "DEVTYPE=wlan\n", "1", "", 9000, 9000);
+    // A tunnel has no device behind it. What goes through it also goes through the others.
+    write("tun0", "statistics/rx_bytes", "77");
+    write("tun0", "carrier", "1");
+    let start = Instant::now();
+    let before = Sample { net: exactop::net::read(&paths), ..sample(start, &[], 0) };
+    connection("enp2s0", "", "1", "2500", 3_000_001_000, 1_000_500);
+    // It was plugged in again and counts from zero.
+    connection("wlan0", "DEVTYPE=wlan\n", "1", "", 10, 10);
+    let mut now = Sample { net: exactop::net::read(&paths), ..sample(start + Duration::from_secs(1), &[], 0) };
+    std::fs::remove_dir_all(&root).unwrap();
+    for (now, before) in now.net.iter_mut().zip(&before.net) {
+        now.bytes.as_mut().unwrap().at = before.bytes.unwrap().at + Duration::from_secs(2);
+    }
+    let first = Frame::between(&sample(start, &[], 0), &before);
+    assert!(first.net.iter().all(|n| n.rate.is_none()), "a single reading is no rate");
+    let frame = Frame::between(&before, &now);
+    let found: Vec<_> = frame.net.iter().map(|n| (n.name.as_str(), n.mbit, n.rate.unwrap())).collect();
+    let rate = |read: f64, write: f64| Rate { read, write };
+    assert_eq!(found, [("LAN 2", Some(2500), rate(1.5e9, 5e5)), ("WLAN", None, rate(0.0, 0.0))]);
 }
 
 #[test]

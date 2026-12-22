@@ -21,7 +21,7 @@ impl Rate {
     pub fn sum(self) -> f64 {
         self.read + self.write
     }
-    fn plus(self, o: Rate) -> Rate {
+    pub fn plus(self, o: Rate) -> Rate {
         Rate { read: self.read + o.read, write: self.write + o.write }
     }
     fn minus(self, o: Rate) -> Rate {
@@ -86,6 +86,15 @@ pub struct DiskUse {
     pub causes: Vec<(Cause, Rate)>,
 }
 
+#[derive(Clone, Debug)]
+pub struct NetUse {
+    pub id: String,
+    pub name: String,
+    pub mbit: Option<u32>,
+    /// `read` is what comes in. `None` until it was seen twice.
+    pub rate: Option<Rate>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Core {
     pub threads: Vec<f64>,
@@ -127,6 +136,7 @@ pub struct Frame {
     pub cpu: Cpu,
     pub apps: Vec<App>,
     pub disks: Vec<DiskUse>,
+    pub net: Vec<NetUse>,
     pub gpus: Vec<Gpu>,
     pub temperatures: Vec<Temperature>,
     pub fans: Vec<Fan>,
@@ -288,10 +298,11 @@ impl Frame {
         frame.read_gpus(now);
         frame.read_cpu(before, now, &cpu);
         frame.read_disks(before, now, causes);
+        frame.read_net(before, now);
         if let Some(info) = &now.mem {
             let used = frame.apps.iter().map(|a| a.used).sum::<u64>() + frame.closed_used;
             let cached = frame.apps.iter().map(|a| a.cached).sum::<u64>() + closed_cached;
-            let memory = mem::balance(info, used, cached);
+            let memory = mem::balance(info, used, cached, now.driver);
             let filled = memory.total.saturating_sub(memory.free).max(1);
             frame.check.ram_assigned = 100.0 * (1.0 - memory.unassigned as f64 / filled as f64);
             frame.mem = Some(memory);
@@ -347,6 +358,23 @@ impl Frame {
             };
             let seconds = (new.at - old.at).as_secs_f64();
             self.cpu.watts = (seconds > 0.0).then(|| used as f64 / 1e6 / seconds);
+        }
+    }
+
+    fn read_net(&mut self, before: &Sample, now: &Sample) {
+        for new in &now.net {
+            let old = before.net.iter().find(|o| o.id == new.id).and_then(|o| o.bytes);
+            let rate = new.bytes.zip(old).map(|(new, old)| {
+                let one = |f: fn(&Bytes) -> u64| {
+                    per_second(
+                        Timed { at: new.at, value: f(&new.value) },
+                        Some(Timed { at: old.at, value: f(&old.value) }),
+                        before.at,
+                    )
+                };
+                Rate { read: one(|b| b.read), write: one(|b| b.write) }
+            });
+            self.net.push(NetUse { id: new.id.clone(), name: new.name.clone(), mbit: new.mbit, rate });
         }
     }
 

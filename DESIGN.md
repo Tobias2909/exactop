@@ -27,12 +27,14 @@ exactop is a lightweight monitor. It only reads: it never loads kernel modules, 
 - Layout: the "cockpit", panels for memory, CPU, GPU, temperatures with fans, and disks above one app list.
 - The first version runs without root. Every total is correct without it.
 - CPU panel: load of both threads of every core, clock per core, chip temperature and package power. Count cores and threads separately.
-- Fans, sensors and disks can be renamed in `~/.config/exactop/config`, for example `name.nct6687/fan1 = Front top`.
-- Every color comes from a theme (`themes/*.theme`). Built in: Neon (the default), Sunset Drive, Ocean, Forest, Classic Color (neutral gray, every kind of hardware has its own color, also in the list) and Paper (black on white with a high contrast: text at least 7:1, everything else that matters at least 4.5:1). `t` switches and remembers the choice, own files go to `~/.config/exactop/themes/`. No color is written into the drawing code. A test checks the contrast of every theme.
+- Six blocks above the list: memory, CPU, GPU, temperatures with fans, disks, network. The keys `1` to `6` (or a click on the number in the title or at the bottom) hide and show them, and the config remembers it. The others share the room, an empty row goes to the list. Network is hidden at first, because the screen is full without it. If a window is too narrow for all of a row, the last block goes and the bottom line says so.
+- The seven most noticeable apps have a color. They keep it while they are among the first eleven, but a clearly larger app always gets one. "27 other apps" says how many are behind the gray part.
+- Fans, sensors, disks and connections can be renamed in `~/.config/exactop/config`, for example `name.nct6687/fan1 = Front top`.
+- Every color comes from a theme (`themes/*.theme`). Built in: Classic Color (the default, neutral gray, every kind of hardware has its own color, also in the list), Neon, Sunset Drive, Ocean, Forest and Paper (black on white with a high contrast: text at least 7:1, everything else that matters at least 4.5:1). `t` switches and remembers the choice, own files go to `~/.config/exactop/themes/`. No color is written into the drawing code. A test checks the contrast of every theme.
 - Opening an app replaces the list with its processes and larger graphs, the panels on top stay. Esc goes back.
 - License: MIT.
 - The pictures in the README come from `examples/demo.rs`, which draws invented programs whose sums add up.
-- First version: RAM, swap/zram, CPU, NVIDIA and AMD GPU and VRAM, disks (read, write, busy, and which app causes it), temperatures. Later maybe: network, Intel GPUs.
+- First version: RAM, swap/zram, CPU, NVIDIA and AMD GPU and VRAM, disks (read, write, busy, and which app causes it), temperatures, network per connection. Later maybe: Intel GPUs.
 - With several graphics cards the one with the most video memory is shown, because loads of different cards cannot be added up. Temperatures and fans of all cards are listed.
 
 ## Sources
@@ -41,7 +43,8 @@ exactop is a lightweight monitor. It only reads: it never loads kernel modules, 
 |---|---|---|
 | App memory | cgroup `memory.current`, `memory.stat` | Anonymous memory over all cgroups matched the kernel total exactly. `memory.stat` can lag > 2 s on changes around 1 MiB, `memory.current` does not. |
 | Closed apps | cgroups without processes | A group can outlive its programs, and a parent group keeps what ended groups below it used. Both are shown as closed apps, not lost. |
-| Kernel memory | `/proc/meminfo`, `zoneinfo` | Slab, page tables, per-CPU data, `VmallocUsed` (contains the kernel stacks) and the free pages each CPU keeps at hand. About 1.5 GiB stays unassigned on the development PC. |
+| Kernel memory | `/proc/meminfo`, `zoneinfo` | Slab, page tables, per-CPU data, `VmallocUsed` (contains the kernel stacks) and the free pages each CPU keeps at hand. |
+| Graphics driver RAM | `GPUActive`, `GPUReclaim`; `/proc/PID/maps` | AMD's driver reports it to the kernel. NVIDIA's does not: a program with a graphics context costs 80 to 90 MiB that no counter names. Most of it is mapped by the program from `/dev/nvidiactl`, and the sum of these mappings follows the unassigned RAM (correlation 0.96 over 8 minutes). It is a lower bound, because the lists of other users' programs such as KWin need root. 0.65 of 1.5 GiB on the development PC. Reading 17 lists takes 20 ms, so it happens every 5 s. |
 | App CPU | cgroup `cpu.stat` | Catches short-lived processes, which polling `/proc` misses. Take the total from the same source, or the sums differ by about a point. |
 | App disk traffic | cgroup `io.stat` | Per disk. 300 MiB written and read were assigned exactly. By default systemd only counts this per app for user apps; all system services share one total in `system.slice`. Show them as "system services" and `—` per service, never as idle. Services made from a template get a slice of their own; with a single app in it the traffic is known to be from this app. A new cgroup starts counting at 0, not at its first reading. |
 | Swap in RAM | `io.stat`, `/sys/block/zram*` | `io.stat` also counts pages swapped to zram as written (203 MiB seen for 204 MiB swapped). Only physical disks count as disk traffic. |
@@ -50,6 +53,7 @@ exactop is a lightweight monitor. It only reads: it never loads kernel modules, 
 | Process shared memory | `smaps_rollup` | About 0.8 s for all processes; other users' processes need root. |
 | GPU, VRAM | NVML | GPU % per process is a sampled estimate. About 1 to 1.4 GiB VRAM has no owner. |
 | AMD GPU, VRAM | `gpu_busy_percent`, `mem_info_vram_*`, hwmon, `/proc/PID/fdinfo` | Written after the kernel's documentation and source, tested on made-up files only, not yet on a real card. The driver counts the busy time of every program exactly. Connections can be shared, so each `drm-client-id` counts once. Looking through all open files takes about 23 ms for 280 programs, so it happens every 5 s, for new programs and known users every time. KWin's files are not readable without root, its part is unassigned. |
+| Network | `/sys/class/net/*/statistics` | Only connections with a device behind them, because tunnels, bridges and containers would count the same bytes twice. cgroups do not count network traffic. Per app it would take root and eBPF, so exactop does not show it. |
 | Temperatures | hwmon, NVML | SATA disks only have one if the system already loaded `drivetemp`. exactop does not load it and shows `—`. |
 | CPU temperature | hwmon `k10temp` | AMD reports one value per chip (`Tccd`) and `Tctl`, which is meant for fan control. There is no temperature per core. |
 | CPU power | powercap | Not readable without root on every system, then `—`. |
@@ -57,7 +61,7 @@ exactop is a lightweight monitor. It only reads: it never loads kernel modules, 
 
 ## Code
 
-- `parse` text formats, `cgroup`, `mem`, `cpu`, `disk`, `sensors`, `gpu` (NVIDIA), `amd`, `process` one source each, `apps` names, `sample` one reading of everything, `frame` two samples turned into what is shown.
+- `parse` text formats, `cgroup`, `mem`, `cpu`, `disk`, `net`, `driver` (RAM of NVIDIA's driver), `sensors`, `gpu` (NVIDIA), `amd`, `process` one source each, `apps` names, `sample` one reading of everything, `frame` two samples turned into what is shown.
 - `collect` reads in a thread of its own, `history` keeps the last minutes, `theme`, `canvas` and `term` are the drawing and the terminal, `ui` the panels, lists and keys.
 - No dependencies so far. The NVIDIA library is loaded at run time and may be missing.
 - `cargo test` runs everything. `tests/accuracy.rs` needs a systemd user session and compares with a real load, `tests/split.rs` checks the splitting rules on made-up samples, `tests/amd.rs` the AMD part on a made-up copy of the driver's files, `tests/screen.rs` adds up the columns on the finished screen.

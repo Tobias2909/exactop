@@ -23,12 +23,14 @@ fn print(frame: &Frame, mounts: &std::collections::BTreeMap<String, Vec<String>>
     if let Some(m) = &frame.mem {
         println!("RAM   {} GiB = used {} + cached {} + free {}", gib(m.total), gib(m.used), gib(m.cached), gib(m.free));
         println!(
-            "      used = apps {} (closed ones {}) + zram {} + huge pages {} + kernel {} + unassigned {}",
+            "      used = apps {} (closed ones {}) + zram {} + huge pages {} + kernel {} + graphics driver {}{} + unassigned {}",
             gib(m.apps),
             gib(frame.closed_used),
             gib(m.zram),
             gib(m.huge),
             gib(m.kernel),
+            if m.graphics_guessed { "~" } else { "" },
+            gib(m.graphics),
             gib(m.unassigned)
         );
         println!("      swap {} of {} GiB, cache with an app {}", gib(m.swap_used), gib(m.swap_total), gib(m.cached_by_apps));
@@ -90,6 +92,11 @@ fn print(frame: &Frame, mounts: &std::collections::BTreeMap<String, Vec<String>>
             d.celsius.map_or("—".into(), |c| format!("{c:.0}°")),
             who
         );
+    }
+    for n in &frame.net {
+        let r = n.rate.unwrap_or_default();
+        let speed = n.mbit.map_or(String::new(), |m| format!("{m} Mbit/s"));
+        println!("NET   {:14} {:10} {:12} in {:7.1} out {:7.1} MB/s", n.id, n.name, speed, r.read / 1e6, r.write / 1e6);
     }
     println!(
         "\n{:30} {:>7} {:>7} {:>7} {:>7} {:>5} {:>6} {:>7} {:>7}",

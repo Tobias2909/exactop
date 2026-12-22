@@ -22,6 +22,8 @@ pub struct Point {
     pub cpu: f64,
     pub gpu: f64,
     pub disks: HashMap<String, Rate>,
+    /// All connections together.
+    pub net: Rate,
     pub apps: HashMap<String, AppPoint>,
 }
 
@@ -54,6 +56,7 @@ impl History {
             cpu: 100.0 * frame.cpu.busy / threads,
             gpu: frame.gpus.first().and_then(|g| g.percent).map_or(0.0, f64::from),
             disks: frame.disks.iter().filter_map(|d| Some((d.name.clone(), d.rate?))).collect(),
+            net: frame.net.iter().filter_map(|n| n.rate).fold(Rate::default(), Rate::plus),
             apps: frame.apps.iter().map(|a| (a.key.clone(), app(a))).collect(),
         }));
         if self.points.len() > Self::LENGTH {

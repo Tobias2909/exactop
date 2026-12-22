@@ -1,8 +1,10 @@
-//! `~/.config/exactop/config`: the theme, the refresh and own names for fans, sensors and disks.
+//! `~/.config/exactop/config`: the theme, the refresh, hidden blocks and own names for fans,
+//! sensors, disks and connections.
 //!
 //! ```text
-//! theme = Neon
+//! theme = Classic Color
 //! refresh = 1
+//! hidden = network, disks
 //! name.nct6687/fan1 = Front top
 //! name.nvme0n1 = Games
 //! ```
@@ -15,11 +17,17 @@ use std::{env, fs, io};
 const REFRESH: [f64; 5] = [0.5, 1.0, 2.0, 5.0, 10.0];
 const LONGEST: f64 = 60.0;
 
+/// The blocks above the list. The number of each one is its key.
+pub const BLOCKS: [&str; 6] = ["memory", "cpu", "gpu", "temperatures", "disks", "network"];
+pub const NETWORK: usize = 5;
+
 #[derive(Clone, Debug, Default)]
 pub struct Config {
     folder: Option<PathBuf>,
     pub theme: Option<String>,
     refresh: Option<f64>,
+    /// `None` as long as nothing was chosen.
+    hidden: Option<Vec<usize>>,
     pub names: HashMap<String, String>,
 }
 
@@ -39,6 +47,10 @@ impl Config {
                 ("refresh", time) => {
                     config.refresh =
                         time.trim_end_matches('s').trim().parse().ok().filter(|t| (REFRESH[0]..=LONGEST).contains(t));
+                }
+                ("hidden", list) => {
+                    let named = |b: &&str| list.split([',', ' ']).any(|word| word.eq_ignore_ascii_case(b));
+                    config.hidden = Some((0..BLOCKS.len()).filter(|i| named(&BLOCKS[*i])).collect());
                 }
                 (key, name) if key.starts_with("name.") => _ = config.names.insert(key[5..].to_string(), name.to_string()),
                 _ => {}
@@ -69,6 +81,18 @@ impl Config {
         let next = REFRESH.into_iter().find(|t| *t > self.refresh()).unwrap_or(REFRESH[0]);
         self.refresh = Some(next);
         self.save("refresh", &next.to_string())
+    }
+
+    /// Only the network is hidden at first, to leave more room for the rest.
+    pub fn is_hidden(&self, block: usize) -> bool {
+        self.hidden.as_ref().map_or(block == NETWORK, |list| list.contains(&block))
+    }
+
+    pub fn show_block(&mut self, block: usize, show: bool) -> io::Result<()> {
+        let hidden: Vec<usize> = (0..BLOCKS.len()).filter(|i| if *i == block { !show } else { self.is_hidden(*i) }).collect();
+        let names: Vec<&str> = hidden.iter().map(|i| BLOCKS[*i]).collect();
+        self.hidden = Some(hidden);
+        self.save("hidden", if names.is_empty() { "nothing".into() } else { names.join(", ") }.as_str())
     }
 
     pub fn save_theme(&mut self, name: &str) -> io::Result<()> {
@@ -117,6 +141,35 @@ mod tests {
         let text = fs::read_to_string(folder.join("config")).unwrap();
         fs::remove_dir_all(&folder).unwrap();
         assert_eq!(text, "# mine\nname.nct6687/fan1 = Front\ntheme = Paper\nother = 1\n");
+    }
+
+    #[test]
+    fn hidden_blocks_are_remembered() {
+        let folder = env::temp_dir().join(format!("exactop-hidden-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let read = |text: &str| {
+            fs::write(folder.join("config"), text).unwrap();
+            let config = Config::from(Some(folder.clone()));
+            (0..BLOCKS.len()).filter(|i| config.is_hidden(*i)).collect::<Vec<_>>()
+        };
+        for (text, hidden) in [
+            ("", &[5][..]),
+            ("hidden = nothing", &[]),
+            ("hidden =", &[]),
+            ("hidden = GPU,network", &[2, 5]),
+            ("hidden = cpu disks x", &[1, 4]),
+        ] {
+            assert_eq!(read(text), hidden, "{text:?}");
+        }
+        read("theme = Paper\n");
+        let mut config = Config::from(Some(folder.clone()));
+        let mut lines = Vec::new();
+        for (block, show) in [(3, false), (NETWORK, true), (3, true)] {
+            config.show_block(block, show).unwrap();
+            lines.push(fs::read_to_string(folder.join("config")).unwrap());
+        }
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(lines, ["temperatures, network", "temperatures", "nothing"].map(|l| format!("hidden = {l}\ntheme = Paper\n")));
     }
 
     #[test]

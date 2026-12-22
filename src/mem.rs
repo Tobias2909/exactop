@@ -21,6 +21,8 @@ pub struct MemInfo {
     /// Free pages each CPU keeps at hand. The kernel does not count them as free.
     pub reserve: u64,
     pub huge: u64,
+    /// What graphics drivers report, among them AMD's. NVIDIA's does not.
+    pub graphics: u64,
     /// RAM used by compressed memory: zram and zswap.
     pub compressed: u64,
     /// The part of it that belongs to zram. zswap is charged to the apps.
@@ -56,6 +58,7 @@ impl MemInfo {
                 + or0("VmallocUsed").max(or0("KernelStack")),
             reserve: 0,
             huge: or0("Hugetlb"),
+            graphics: or0("GPUActive") + or0("GPUReclaim"),
             compressed,
             zram,
             swap_total: or0("SwapTotal"),
@@ -79,7 +82,7 @@ fn zram(paths: &Paths) -> u64 {
 }
 
 /// `used + cached + free` is always exactly `total`, and `apps + zram + huge + kernel +
-/// unassigned` is always exactly `used`.
+/// graphics + unassigned` is always exactly `used`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Memory {
     pub total: u64,
@@ -91,6 +94,10 @@ pub struct Memory {
     pub zram: u64,
     pub huge: u64,
     pub kernel: u64,
+    /// RAM that graphics drivers take for programs.
+    pub graphics: u64,
+    /// Whether that is only the part of it that can be seen.
+    pub graphics_guessed: bool,
     /// RAM the kernel gives no owner for, usually allocated by drivers.
     pub unassigned: u64,
     pub cached_by_apps: u64,
@@ -98,14 +105,16 @@ pub struct Memory {
     pub swap_used: u64,
 }
 
-pub fn balance(info: &MemInfo, apps: u64, cached_by_apps: u64) -> Memory {
+/// `driver` is what a graphics driver took without telling the kernel.
+pub fn balance(info: &MemInfo, apps: u64, cached_by_apps: u64, driver: u64) -> Memory {
     let cached = info.cached.min(info.total.saturating_sub(info.free));
     let used = info.total.saturating_sub(info.free + cached);
     // Pages in the swap cache that no app maps any more are only on the kernel's lists.
     let unmapped = info.anon_lists.saturating_sub(info.anon + info.shared).min(info.swap_cached);
     let named = info.anon + info.shared + unmapped + info.kernel + info.reserve + info.compressed + info.huge;
-    let unassigned = used.saturating_sub(named);
-    let fixed = info.zram + info.huge + unassigned;
+    let nobody = used.saturating_sub(named);
+    let graphics = (info.graphics + driver).min(nobody);
+    let fixed = info.zram + info.huge + nobody;
     // Reading takes a few milliseconds, in which apps can grow past the total read before.
     let apps = apps.min(used.saturating_sub(fixed));
     Memory {
@@ -117,7 +126,9 @@ pub fn balance(info: &MemInfo, apps: u64, cached_by_apps: u64) -> Memory {
         zram: info.zram.min(used),
         huge: info.huge,
         kernel: used.saturating_sub(fixed + apps),
-        unassigned,
+        graphics,
+        graphics_guessed: driver > 0,
+        unassigned: nobody - graphics,
         cached_by_apps: cached_by_apps.min(cached),
         swap_total: info.swap_total,
         swap_used: info.swap_total.saturating_sub(info.swap_free),
@@ -140,6 +151,7 @@ mod tests {
             kernel: 50,
             reserve: 10,
             huge: 0,
+            graphics: 0,
             compressed: 90,
             zram: 90,
             swap_total: 500,
@@ -149,7 +161,7 @@ mod tests {
 
     #[test]
     fn everything_adds_up() {
-        let m = balance(&info(), 300, 280);
+        let m = balance(&info(), 300, 280, 0);
         assert_eq!(m.used + m.cached + m.free, m.total);
         assert_eq!(m.apps + m.zram + m.huge + m.kernel + m.unassigned, m.used);
         // 250 + 20 + 10 (swap cache no app maps) + 60 + 90 = 430 of 600 are named.
@@ -161,9 +173,22 @@ mod tests {
 
     #[test]
     fn still_adds_up_when_apps_grow_while_reading() {
-        let m = balance(&info(), 5000, 5000);
-        assert_eq!(m.apps + m.zram + m.huge + m.kernel + m.unassigned, m.used);
+        let m = balance(&info(), 5000, 5000, 50);
+        assert_eq!(m.apps + m.zram + m.huge + m.kernel + m.graphics + m.unassigned, m.used);
         assert_eq!(m.cached_by_apps, m.cached);
+    }
+
+    #[test]
+    fn graphics_drivers_only_take_from_what_has_no_owner() {
+        // What NVIDIA's driver does not say is a guess, what others report is not.
+        let nvidia = balance(&info(), 300, 280, 60);
+        assert_eq!((nvidia.graphics, nvidia.unassigned, nvidia.graphics_guessed), (60, 110, true));
+        let amd = balance(&MemInfo { graphics: 70, ..info() }, 300, 280, 0);
+        assert_eq!((amd.graphics, amd.unassigned, amd.graphics_guessed), (70, 100, false));
+        let most = balance(&info(), 300, 280, 9000);
+        assert_eq!((most.graphics, most.unassigned, most.apps), (170, 0, 300));
+        let text = "MemTotal: 100 kB\nMemFree: 1 kB\nCached: 5 kB\nAnonPages: 7 kB\nGPUActive: 3 kB\nGPUReclaim: 2 kB\n";
+        assert_eq!(MemInfo::parse(text, "", 0).unwrap().graphics, 5 * 1024);
     }
 
     #[test]

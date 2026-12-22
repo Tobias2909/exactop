@@ -64,6 +64,8 @@ pub struct Canvas {
 #[derive(Clone, Debug)]
 pub struct Part {
     pub name: String,
+    /// The name in the legend, where there is more room.
+    pub long: String,
     pub value: f64,
     pub color: Rgb,
     pub label: String,
@@ -359,7 +361,7 @@ impl Canvas {
     /// A thin bar that glows at its end.
     #[allow(clippy::too_many_arguments)]
     pub fn bar(&mut self, t: &Theme, x: i32, y: i32, w: i32, share: f64, color: Rgb) {
-        let on = ((share * f64::from(w)).round() as i32).clamp(i32::from(share > 0.004), w);
+        let on = ((share * f64::from(w)).round() as i32).max(i32::from(share > 0.004)).min(w);
         for i in 0..w {
             let color = match i {
                 _ if i >= on => t.track,
@@ -508,7 +510,8 @@ mod tests {
     fn stacked_parts_fill_exactly_their_share() {
         let t = theme();
         let mut c = Canvas::new(100, 1, &t);
-        let part = |value| Part { name: String::new(), value, color: t.other, label: String::new(), app: false };
+        let part =
+            |value| Part { name: String::new(), long: String::new(), value, color: t.other, label: String::new(), app: false };
         c.stack(&t, 0, 0, 100, 1, &[part(12.4), part(12.4), part(25.2)], 100.0, "");
         assert_eq!(c.row(0).iter().filter(|c| c.bg != t.track).count(), 50);
     }

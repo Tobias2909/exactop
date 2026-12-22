@@ -5,7 +5,7 @@
 use exactop::apps::Kind;
 use exactop::collect::{ProcessUse, Update};
 use exactop::config::Config;
-use exactop::frame::{App, Cause, Check, Core, Cpu, DiskUse, Frame, Rate};
+use exactop::frame::{App, Cause, Check, Core, Cpu, DiskUse, Frame, NetUse, Rate};
 use exactop::gpu::Gpu;
 use exactop::history::History;
 use exactop::mem::Memory;
@@ -136,13 +136,15 @@ fn frame(step: usize) -> Frame {
         apps,
         zram: bytes(0.74),
         kernel: bytes(0.71),
-        unassigned: bytes(0.63),
+        graphics: bytes(0.41),
+        graphics_guessed: true,
+        unassigned: bytes(0.22),
         cached_by_apps: frame.apps.iter().map(|a| a.cached).sum::<u64>() + bytes(0.4),
         swap_total: bytes(16.0),
         swap_used,
         ..Memory::default()
     };
-    memory.used = memory.apps + memory.zram + memory.kernel + memory.unassigned;
+    memory.used = memory.apps + memory.zram + memory.kernel + memory.graphics + memory.unassigned;
     memory.free = memory.total - memory.used - memory.cached;
     frame.check =
         Check { ram_assigned: 100.0 * (1.0 - memory.unassigned as f64 / (memory.total - memory.free) as f64), cpu_gap: 0.0 };
@@ -207,6 +209,19 @@ fn frame(step: usize) -> Frame {
             causes,
         });
     }
+    // Something large is downloaded now and then.
+    let load = if step % 90 > 38 { 1.0 } else { 0.06 };
+    let part = |seed: usize| (wave(step, seed) - 0.55).max(0.02) * MB;
+    let connection = |id: &str, name: &str, mbit: Option<u32>, read: f64, write: f64| NetUse {
+        id: id.into(),
+        name: name.into(),
+        mbit,
+        rate: Some(Rate { read, write }),
+    };
+    frame.net = vec![
+        connection("enp5s0", "LAN", Some(1000), 96.0 * load * part(200), 3.1 * part(201)),
+        connection("wlan0", "WLAN", None, 0.4 * part(202), 0.2 * part(203)),
+    ];
     frame
 }
 

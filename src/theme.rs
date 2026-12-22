@@ -66,6 +66,8 @@ pub struct Theme {
     pub other: Rgb,
     pub zram: Rgb,
     pub kernel: Rgb,
+    /// RAM of the graphics driver.
+    pub graphics: Rgb,
     pub unassigned: Rgb,
     pub cached: Rgb,
     /// Behind something that was clicked.
@@ -76,6 +78,8 @@ pub struct Theme {
     // and `cpu` for these.
     pub memory: [Rgb; 3],
     pub disks: [Rgb; 3],
+    /// Coming in first, going out last.
+    pub network: [Rgb; 3],
     pub temperatures: [Rgb; 3],
     pub fans: Rgb,
     pub swap: [Rgb; 2],
@@ -87,11 +91,12 @@ pub struct Theme {
 }
 
 const BUILT_IN: [&str; 6] = [
+    // The first one is used until another is chosen.
+    include_str!("../themes/classic-color.theme"),
     include_str!("../themes/neon.theme"),
     include_str!("../themes/sunset-drive.theme"),
     include_str!("../themes/ocean.theme"),
     include_str!("../themes/forest.theme"),
-    include_str!("../themes/classic-color.theme"),
     include_str!("../themes/paper.theme"),
 ];
 
@@ -130,12 +135,14 @@ impl Theme {
             other: one("other")?,
             zram: one("zram")?,
             kernel: one("kernel")?,
+            graphics: if values.contains_key("graphics") { one("graphics")? } else { gpu[1].mix(one("other")?, 0.35) },
             unassigned: one("unassigned")?,
             cached: one("cached")?,
             mark: if values.contains_key("mark") { one("mark")? } else { main[1].mix(panel, 0.45) },
             high_contrast: values.get("contrast") == Some(&"high"),
             memory,
             disks,
+            network: if values.contains_key("network") { many("network", get("network")?)? } else { disks },
             temperatures: own("temperatures", main)?,
             fans: if topics { one("fans")? } else { cpu[0] },
             swap: if topics { [memory[1], memory[0]] } else { [main[1], cpu[0]] },
@@ -194,11 +201,12 @@ mod tests {
     fn built_in_themes_are_complete_and_readable() {
         let (themes, problems) = Theme::all(None);
         assert!(problems.is_empty() && themes.len() == BUILT_IN.len());
+        assert_eq!(themes[0].name, "Classic Color");
         for t in &themes {
             for (what, color, least) in [("text", t.text, 7.0), ("label", t.label, 4.5), ("dim", t.dim, 2.0)] {
                 assert!(color.contrast(t.panel) >= least, "{}: {what} has a contrast of {:.1}", t.name, color.contrast(t.panel));
             }
-            for color in t.apps.iter().chain([&t.other, &t.zram, &t.unassigned, &t.cached]) {
+            for color in t.apps.iter().chain([&t.other, &t.zram, &t.graphics, &t.unassigned, &t.cached]) {
                 assert!(color.contrast(t.panel) >= 2.0, "{}: {color:?} is hard to see", t.name);
                 assert!(t.on(*color, t.ink).contrast(*color) >= 3.0, "{}: no readable text on {color:?}", t.name);
             }
@@ -220,8 +228,9 @@ mod tests {
             for text in [t.text, t.label, t.dim] {
                 assert!(text.contrast(back) >= 7.0, "{text:?} on {back:?} has {:.1}", text.contrast(back));
             }
-            let colors = [&t.main[..], &t.cpu, &t.gpu, &t.heat, &t.apps, &t.memory, &t.disks, &t.temperatures, &t.swap];
-            let single = [t.other, t.zram, t.kernel, t.unassigned, t.cached, t.fans, t.write];
+            let colors =
+                [&t.main[..], &t.cpu, &t.gpu, &t.heat, &t.apps, &t.memory, &t.disks, &t.network, &t.temperatures, &t.swap];
+            let single = [t.other, t.zram, t.kernel, t.graphics, t.unassigned, t.cached, t.fans, t.write];
             // The background is only between the panels and below the buttons.
             for color in colors.concat().into_iter().chain(single).filter(|_| back != t.background) {
                 assert!(color.contrast(back) >= 4.5, "{color:?} on {back:?} has {:.1}", color.contrast(back));
@@ -237,7 +246,7 @@ mod tests {
     #[test]
     fn broken_themes_say_what_is_wrong() {
         assert_eq!(Theme::parse("name = x").unwrap_err(), "\"background\" is missing");
-        let text = BUILT_IN[0].replace("#0d0914", "red");
+        let text = BUILT_IN[0].replace("#161616", "red");
         assert_eq!(Theme::parse(&text).unwrap_err(), "\"background\" needs 1 colors like #12ab34");
         assert_eq!(Rgb::parse("#12ab34"), Some(Rgb(0x12, 0xab, 0x34)));
         assert_eq!(Rgb::parse("#12ab3é"), None);

@@ -250,7 +250,7 @@ fn totals_are_always_completely_split() {
         let f = Frame::between(&before, &now);
         let m = f.mem.unwrap();
         assert_eq!(m.used + m.cached + m.free, m.total);
-        assert_eq!(m.apps + m.zram + m.huge + m.kernel + m.unassigned, m.used);
+        assert_eq!(m.apps + m.zram + m.huge + m.kernel + m.graphics + m.unassigned, m.used);
         let apps = f.apps.iter().map(|a| a.used).sum::<u64>() + f.closed_used;
         assert!(apps.abs_diff(m.apps) < 64 * MIB as u64, "apps {apps}, total {}", m.apps);
         let cpu: f64 = f.apps.iter().map(|a| a.cpu).sum::<f64>() + f.cpu.by_kernel + f.cpu.by_closed;

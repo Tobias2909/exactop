@@ -19,13 +19,18 @@ as it is, in case it helps someone else.
 * **Apps instead of hundreds of processes.** All processes of an app are one
   line, with every large program it started below it
 * **Memory split completely** into what each app uses, what it only keeps
-  cached, compressed swap, the kernel and what closed programs left behind.
-  Whatever has no owner is shown as unassigned and never hidden
+  cached, compressed swap, the kernel, the graphics driver and what closed
+  programs left behind. Whatever has no owner is shown as unassigned and never
+  hidden
 * **CPU** with both threads of every core, clock, temperature and power
 * **GPU and VRAM** split by app, for NVIDIA and AMD
 * **Disks** with reading, writing, how busy each one is, its temperature and
   which app causes the traffic
 * **Temperatures and fans**, each fan on its own, with names you can change
+* **Network** with download and upload of every connection. Hidden at first,
+  `6` shows it
+* **Only what you want to see.** The keys `1` to `6` hide or show each block, and
+  the others take the room
 * Lines only move every five seconds, so there is time to read them, while the
   numbers in them are always current. `Space` freezes the whole screen
 * Every process with its ID behind `Tab`, equal programs folded into one line
@@ -47,7 +52,7 @@ as it is, in case it helps someone else.
 
 ![The same screen in all six themes](docs/themes.png)
 
-*Neon, Sunset Drive, Ocean, Forest, Classic Color and Paper, the one with the
+*Classic Color, Neon, Sunset Drive, Ocean, Forest and Paper, the one with the
 high contrast. `t` switches between them.*
 
 ## Why the numbers add up
@@ -63,8 +68,10 @@ It is honest about the rest:
 * `~` marks an estimate, for example the GPU load of a single program
 * `—` means not known. An old value is never shown instead
 * Some memory has no owner in the kernel's books, mostly what drivers take.
-  It has a line of its own
-* The kernel counts the disk traffic of system services only together
+  It has a line of its own. NVIDIA's driver does not say what it takes for
+  programs, so exactop shows the part that can be seen, with a `~`
+* The kernel counts the disk traffic of system services only together, and
+  network traffic only per connection, not per app
 
 The tests put a known load on memory, processor, disks and the graphics card
 and compare it with what exactop shows.
@@ -89,18 +96,20 @@ about reports.
 
 ## Settings
 
-The theme and the refresh are saved when you change them. Everything else goes
+The theme, the refresh and hidden blocks are saved when you change them. Everything else goes
 into `~/.config/exactop/config`.
 
 ```ini
-theme = Neon
+theme = Classic Color
 refresh = 1
+hidden = network
 name.nct6687/fan1 = Front top
 name.nvme0n1 = Games
+name.enp5s0 = Router
 ```
 
-Mainboards rarely say which fan is which, so fans, sensors and disks can get a
-name here. Your own themes go into `~/.config/exactop/themes/`, and every file
+Mainboards rarely say which fan is which, so fans, sensors, disks and connections
+can get a name here. Your own themes go into `~/.config/exactop/themes/`, and every file
 in [themes](themes) works as a start.
 
 SATA disks only show a temperature when the kernel module `drivetemp` is

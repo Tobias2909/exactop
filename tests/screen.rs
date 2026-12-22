@@ -116,6 +116,9 @@ fn every_size_theme_and_view_can_be_drawn() {
         Key::End,
         Key::WheelUp,
         Key::Char('f'),
+        Key::Char('6'),
+        Key::Char('3'),
+        Key::Char('1'),
         Key::Char('d'),
         Key::Char('d'),
         Key::Enter,
@@ -298,7 +301,7 @@ fn a_click_marks_one_thing_until_the_next_click() {
     let changed = |c: &Canvas| -> BTreeSet<i32> { (0..57).filter(|y| c.row(*y) != plain.row(*y)).collect() };
     let disk = place(&plain, " busy ", 0).1 + 1;
     let total = place(&plain, " Total ", 0).1;
-    // A core, a temperature, a fan, a disk, the first app, zram and the total.
+    // A core, a temperature, a fan, a disk, the first app, the kernel and the total.
     let things = [
         (170, place(&plain, "Core ", 0).1 + 2),
         (75, disk + 1),
@@ -357,6 +360,49 @@ fn buttons_and_titles_can_be_clicked() {
     assert!(has(&lines, "live   every 2 s"));
     assert_eq!(press(" Space ").0, Action::Freeze);
     assert_eq!(press(" q ").0, Action::Quit);
+}
+
+#[test]
+fn blocks_can_be_hidden_and_shown() {
+    let v = view();
+    let mut ui = ui();
+    let titles = [" 1 Memory ", " 2 CPU ", " 3 GPU ", " 4 Temp", " 5 Disks ", " 6 Network "];
+    let shown = |ui: &mut Ui, w: i32, h: i32| {
+        let lines = lines(&ui.draw(Some(&v), None, w, h));
+        let text: Vec<String> = lines.iter().map(|l| l.iter().collect()).collect();
+        titles.iter().enumerate().filter(|(_, t)| text.iter().any(|l| l.contains(*t))).map(|(i, _)| i + 1).collect::<Vec<_>>()
+    };
+    let with = |blocks: &[usize]| blocks.iter().copied().filter(|b| *b != 3 || !v.frame.gpus.is_empty()).collect::<Vec<_>>();
+    // The network is hidden at first.
+    assert_eq!(shown(&mut ui, 223, 57), with(&[1, 2, 3, 4, 5]));
+    ui.key(Key::Char('6'), Some(&v));
+    assert_eq!(shown(&mut ui, 223, 57), with(&[1, 2, 3, 4, 5, 6]));
+    check_sums(&ui.draw(Some(&v), None, 223, 57), " Apps ");
+    // Too narrow for all of them, which has to be said.
+    if !v.frame.gpus.is_empty() {
+        assert_eq!(shown(&mut ui, 120, 35), [1, 2, 3, 4, 5]);
+        place(&ui.draw(Some(&v), None, 120, 35), "no room for 6 network", 34);
+    }
+    // The number in the title and the one at the bottom do the same.
+    for from in [0, 56] {
+        let c = ui.draw(Some(&v), None, 223, 57);
+        let (x, y) = if from == 0 { place(&c, " 5 Disks ", 0) } else { place(&c, " 5 6  blocks", from) };
+        ui.key(Key::Click(x + 1, y), Some(&v));
+        assert_eq!(shown(&mut ui, 223, 57), if from == 0 { with(&[1, 2, 3, 4, 6]) } else { with(&[1, 2, 3, 4, 5, 6]) });
+    }
+    // The list gets the room of a whole row.
+    for number in "3456".chars() {
+        ui.key(Key::Char(number), Some(&v));
+    }
+    assert_eq!(shown(&mut ui, 223, 57), [1, 2]);
+    assert_eq!(place(&ui.draw(Some(&v), None, 223, 57), " Apps ", 0).1, 15);
+    ui.key(Key::Char('1'), Some(&v));
+    ui.key(Key::Char('2'), Some(&v));
+    assert_eq!(place(&ui.draw(Some(&v), None, 223, 57), " Apps ", 0).1, 1);
+    // From the whole page a number leads back to its block.
+    ui.key(Key::Char('f'), Some(&v));
+    ui.key(Key::Char('2'), Some(&v));
+    assert_eq!(shown(&mut ui, 223, 57), [2]);
 }
 
 #[test]
