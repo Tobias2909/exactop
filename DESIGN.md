@@ -12,7 +12,10 @@ exactop is a lightweight monitor. It only reads: it never loads kernel modules, 
 ## Decided
 
 - Terminal app, written in Rust.
-- Apps first (one cgroup each), an app opens into its processes. A key switches to a flat process list.
+- Apps first (one cgroup each). Below an app every large program it started has its own line with its process ID, from 0.25 GB RAM, 1 % CPU, 5 % GPU, 0.25 GB VRAM or 5 MB/s disk traffic on. These lines are part of the app's line and not counted again. More processes of the app's own program get no line, their number stands next to its name.
+- A key shows every process, also grouped below its app. Another one folds equal programs into one line, for one app or for all.
+- Lines appear, leave and change places only every 5 s, their numbers are always current. A program that ended meanwhile says so and shows no old values.
+- What closed programs left behind has a line of its own. It is mostly cache, such as a model file that was loaded before.
 - Every app has two memory numbers, with the usual names: **used** (memory the app itself occupies) and **cached** (file contents the kernel keeps in RAM for it and can drop). A memory-mapped model file is cached. zram is shown separately, because the compressed swap also takes RAM.
 - Honesty: estimates carry a `~`, missing or outdated values show `—`, the sums are checked on every refresh and the result is shown. Tests create a known load (memory, video memory, busy cores, short programs, disk reads and writes) and compare.
 - 1 s base refresh; each source may have its own interval. Sensors that take more than 0.5 ms to answer (drives, RAM modules, WLAN) are read every 5 s, because asking a drive can keep it awake.
@@ -23,7 +26,7 @@ exactop is a lightweight monitor. It only reads: it never loads kernel modules, 
 - The first version runs without root. Every total is correct without it.
 - CPU panel: load of both threads of every core, clock per core, chip temperature and package power. Count cores and threads separately.
 - Fans, sensors and disks can be renamed in `~/.config/exactop/config`, for example `name.nct6687/fan1 = Front top`.
-- Every color comes from a theme (`themes/*.theme`). Built in: Neon (the default), Sunset Drive, Ocean, Gruvbox, Classic (neutral gray) and Paper (light). `t` switches and remembers the choice, own files go to `~/.config/exactop/themes/`. No color is written into the drawing code. A test checks the contrast of every theme.
+- Every color comes from a theme (`themes/*.theme`). Built in: Neon (the default), Sunset Drive, Ocean, Gruvbox, Classic (neutral gray), Classic Color (every kind of hardware has its own color, also in the list) and Paper (light). `t` switches and remembers the choice, own files go to `~/.config/exactop/themes/`. No color is written into the drawing code. A test checks the contrast of every theme.
 - Opening an app replaces the list with its processes and larger graphs, the panels on top stay. Esc goes back.
 - License: MIT.
 - First version: RAM, swap/zram, CPU, NVIDIA GPU and VRAM, disks (read, write, busy, and which app causes it), temperatures. Later: network, AMD/Intel.
@@ -39,7 +42,7 @@ exactop is a lightweight monitor. It only reads: it never loads kernel modules, 
 | App disk traffic | cgroup `io.stat` | Per disk. 300 MiB written and read were assigned exactly. By default systemd only counts this per app for user apps; all system services share one total in `system.slice`. Show them as "system services" and `—` per service, never as idle. A new cgroup starts counting at 0, not at its first reading. |
 | Swap in RAM | `io.stat`, `/sys/block/zram*` | `io.stat` also counts pages swapped to zram as written (203 MiB seen for 204 MiB swapped). Only physical disks count as disk traffic. |
 | Disk totals, busy | `/sys/block/*/stat` | Read it at the same instant as `io.stat`: a small gap already made one app show more traffic than its whole disk (247 against 239 MB/s). |
-| Single processes | `/proc/PID/status`, `stat`, `io` | Only read while they are on the screen. Cached files are often shared, and `io` also counts swapping to zram, so both are estimates and not summed up. |
+| Single processes | `/proc/PID/status`, `stat`, `io` | Read together with everything else, about 8 ms for 300 processes. Command lines are kept for up to 5 s, unless the name changes. Cached files are often shared, and `io` also counts swapping to zram, so both are estimates and not summed up. |
 | Process shared memory | `smaps_rollup` | About 0.8 s for all processes; other users' processes need root. |
 | GPU, VRAM | NVML | GPU % per process is a sampled estimate. About 1 to 1.4 GiB VRAM has no owner. |
 | Temperatures | hwmon, NVML | SATA disks only have one if the system already loaded `drivetemp`. exactop does not load it and shows `—`. |
@@ -53,4 +56,4 @@ exactop is a lightweight monitor. It only reads: it never loads kernel modules, 
 - `collect` reads in a thread of its own, `history` keeps the last minutes, `theme`, `canvas` and `term` are the drawing and the terminal, `ui` the panels, lists and keys.
 - No dependencies so far. The NVIDIA library is loaded at run time and may be missing.
 - `cargo test` runs everything. `tests/accuracy.rs` needs a systemd user session and compares with a real load, `tests/split.rs` checks the splitting rules on made-up samples, `tests/screen.rs` adds up the columns on the finished screen.
-- `cargo run --release --example timing` shows what one reading costs: about 20 ms of processor time with 190 groups. The whole program needs about as much per second, and 23 MB of RAM.
+- `cargo run --release --example timing` shows what one reading costs: about 20 ms of processor time with 190 groups. With all single processes the whole program needs about 40 ms per second on a busy computer, a quarter of a percent of 16 threads, and 33 MB of RAM.

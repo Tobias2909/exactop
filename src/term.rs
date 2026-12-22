@@ -16,10 +16,16 @@ pub enum Key {
     Backspace,
     Up,
     Down,
+    Left,
+    Right,
     PageUp,
     PageDown,
     Home,
     End,
+    WheelUp,
+    WheelDown,
+    /// The line on the screen that was clicked.
+    Click(i32),
     Quit,
 }
 
@@ -69,7 +75,7 @@ pub struct Terminal(());
 /// Safe to call more than once.
 fn restore() {
     if let Some(before) = BEFORE.lock().unwrap_or_else(PoisonError::into_inner).take() {
-        let _ = stdout().write_all(b"\x1b[?2026l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l");
+        let _ = stdout().write_all(b"\x1b[?2026l\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l");
         let _ = stdout().flush();
         // SAFETY: settings read from the same terminal before.
         unsafe { tcsetattr(stdin().as_raw_fd(), 0, &before) };
@@ -103,8 +109,8 @@ impl Terminal {
             }
             tcsetattr(stdin().as_raw_fd(), 0, &raw);
         }
-        // Second screen, no cursor, no line wrap.
-        stdout().write_all(b"\x1b[?1049h\x1b[?25l\x1b[?7l")?;
+        // Second screen, no cursor, no line wrap, and reports of the mouse.
+        stdout().write_all(b"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h")?;
         Ok(Terminal(()))
     }
 
@@ -128,7 +134,8 @@ impl Terminal {
         if unsafe { poll(fds.as_mut_ptr(), 2, milliseconds) } <= 0 || fds[0].got == 0 {
             return Vec::new();
         }
-        let mut buffer = [0; 256];
+        // Large enough for a quickly turned mouse wheel.
+        let mut buffer = [0; 4096];
         // SAFETY: the file is never closed, standard input stays open. Its buffered
         // version could hold back keys that poll then no longer reports.
         let mut input = ManuallyDrop::new(unsafe { File::from_raw_fd(stdin().as_raw_fd()) });
@@ -158,11 +165,13 @@ fn keys(bytes: &[u8]) -> Vec<Key> {
             let key = match &rest[1..end] {
                 "A" => Some(Key::Up),
                 "B" => Some(Key::Down),
+                "C" => Some(Key::Right),
+                "D" => Some(Key::Left),
                 "H" | "1~" => Some(Key::Home),
                 "F" | "4~" => Some(Key::End),
                 "5~" => Some(Key::PageUp),
                 "6~" => Some(Key::PageDown),
-                _ => None,
+                text => text.strip_prefix('<').and_then(mouse),
             };
             keys.extend(key);
             rest = &rest[end..];
@@ -181,6 +190,19 @@ fn keys(bytes: &[u8]) -> Vec<Key> {
     keys
 }
 
+/// Reports look like `64;10;20M`: button, column, line, and `m` when it was let go.
+fn mouse(text: &str) -> Option<Key> {
+    let numbers: Vec<i32> = text.strip_suffix('M')?.split(';').filter_map(|n| n.parse().ok()).collect();
+    let [button, _, line] = numbers[..] else { return None };
+    // Shift, Alt and Ctrl are added to the button as 4, 8 and 16.
+    match button & !28 {
+        0 => Some(Key::Click(line - 1)),
+        64 => Some(Key::WheelUp),
+        65 => Some(Key::WheelDown),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +211,10 @@ mod tests {
     fn keys_are_recognised() {
         assert_eq!(keys(b"\x1b[A\x1bOBq\r\x1b"), [Key::Up, Key::Down, Key::Char('q'), Key::Enter, Key::Esc]);
         assert_eq!(keys(b"\x1b[5~\x1b[1;5C\x03"), [Key::PageUp, Key::Quit]);
+        assert_eq!(
+            keys(b"\x1b[D\x1b[<65;10;20M\x1b[<0;3;7M\x1b[<0;3;7mq"),
+            [Key::Left, Key::WheelDown, Key::Click(6), Key::Char('q')]
+        );
         assert_eq!(keys("ä\x7f".as_bytes()), [Key::Char('ä'), Key::Backspace]);
     }
 }

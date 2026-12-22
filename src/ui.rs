@@ -1,26 +1,34 @@
 //! What is on the screen and which key does what.
+mod list;
 mod panels;
 mod table;
 
 use crate::canvas::{Canvas, width};
-use crate::collect::{Places, ProcessUse, Wanted};
+use crate::collect::{Places, ProcessUse, Update};
 use crate::config::Config;
 use crate::frame::{App, Cause, Frame, Rate};
 use crate::history::{AppPoint, History};
 use crate::term::Key;
 use crate::theme::{Rgb, Theme, ramp};
+use list::{CALM, Group, List};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use table::{CACHED, COLUMNS, CPU, GPU, READ, Row, SWAP, USED, VRAM, WRITE};
+use table::{Around, CACHED, COLUMNS, CPU, GPU, READ, Row, SWAP, USED, VRAM, WRITE};
 
 /// Everything known at one moment. Freezing the screen keeps a copy of it.
 #[derive(Clone)]
 pub struct View {
     pub frame: Frame,
     pub history: History,
-    pub processes: Option<(Wanted, Vec<ProcessUse>)>,
+    pub processes: Vec<ProcessUse>,
     pub places: Places,
     pub taken: Instant,
+}
+
+impl View {
+    pub fn new(update: Update, history: History) -> View {
+        View { frame: update.frame, history, processes: update.processes, places: update.places, taken: Instant::now() }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,24 +53,13 @@ pub struct Ui {
     problem: Option<String>,
     mode: Mode,
     help: bool,
-    /// The column the list is sorted by.
-    sort: usize,
-    filter: String,
     typing: bool,
-    selected: Option<String>,
-    scroll: usize,
-    /// Keys in the order they were sorted last, and when that was.
-    order: Vec<String>,
-    sorted: Option<Instant>,
-    /// Keys in the list on the screen.
-    listed: Vec<String>,
-    page: usize,
+    list: List,
+    /// Whether an app was opened from the list of all processes.
+    from_all: bool,
     colors: HashMap<String, usize>,
     colored: Option<Instant>,
 }
-
-/// Rows only change places this often, so that the list can be read.
-const CALM: Duration = Duration::from_secs(5);
 
 const SMALLEST: (i32, i32) = (110, 32);
 
@@ -113,15 +110,9 @@ impl Ui {
             problem: problems.into_iter().next().or(unknown),
             mode: Mode::Apps,
             help: false,
-            sort: USED,
-            filter: String::new(),
             typing: false,
-            selected: None,
-            scroll: 0,
-            order: Vec::new(),
-            sorted: None,
-            listed: Vec::new(),
-            page: 1,
+            list: List::default(),
+            from_all: false,
             colors: HashMap::new(),
             colored: None,
         }
@@ -131,35 +122,25 @@ impl Ui {
         self.themes.iter().map(|t| t.name.as_str()).collect()
     }
 
-    pub fn wanted(&self) -> Wanted {
-        match &self.mode {
-            Mode::App(key) => Wanted::App(key.clone()),
-            Mode::Processes => Wanted::All,
-            _ => Wanted::Nothing,
-        }
-    }
-
     fn go(&mut self, mode: Mode) {
-        self.selected = match (&self.mode, &mode) {
-            (Mode::App(key), Mode::Apps) => Some(key.clone()),
+        // The same app stays selected, so that it does not have to be found again.
+        let selected = match (&self.mode, &mode) {
+            (Mode::App(key), Mode::Apps | Mode::Processes) => Some(key.clone()),
+            (Mode::Apps | Mode::Processes, Mode::Apps | Mode::Processes) => {
+                self.list.selected.as_deref().map(|key| list::app_of(key).to_string())
+            }
             _ => None,
         };
+        self.from_all = self.mode == Mode::Processes;
         self.mode = mode;
-        self.scroll = 0;
-        self.sorted = None;
-        self.filter.clear();
+        self.list.reset(selected);
         self.typing = false;
     }
 
-    fn select(&mut self, step: i64) {
-        let last = self.listed.len() as i64 - 1;
-        let now = self.selected.as_ref().and_then(|s| self.listed.iter().position(|k| k == s));
-        let next = match now {
-            Some(i) => i as i64 + step,
-            None if step > last => last,
-            None => 0,
-        };
-        self.selected = self.listed.get(next.clamp(0, last.max(0)) as usize).cloned();
+    fn open(&mut self) {
+        if let (Mode::Apps | Mode::Processes, Some(key)) = (&self.mode, self.list.current()) {
+            self.go(Mode::App(list::app_of(key).to_string()));
+        }
     }
 
     pub fn key(&mut self, key: Key, view: Option<&View>) -> Action {
@@ -169,23 +150,21 @@ impl Ui {
         }
         if self.typing {
             match key {
-                Key::Char(c) => self.filter.push(c),
-                Key::Backspace => _ = self.filter.pop(),
+                Key::Char(c) => self.list.search(|text| text.push(c)),
+                Key::Backspace => self.list.search(|text| _ = text.pop()),
                 Key::Enter | Key::Down => self.typing = false,
                 Key::Esc => {
-                    self.filter.clear();
+                    self.list.search(String::clear);
                     self.typing = false;
                 }
                 _ => {}
             }
-            self.scroll = 0;
             return Action::Nothing;
         }
         if self.help && key != Key::Char('q') {
             self.help = false;
             return Action::Nothing;
         }
-        let page = self.page as i64;
         match key {
             Key::Char('q') => return Action::Quit,
             Key::Char(' ') => return Action::Freeze,
@@ -195,11 +174,11 @@ impl Ui {
             Key::Tab => self.go(if self.mode == Mode::Processes { Mode::Apps } else { Mode::Processes }),
             Key::Char('s') => {
                 let gpu = view.is_none_or(|v| !v.frame.gpus.is_empty());
-                self.sort = (self.sort + 1) % COLUMNS;
-                while !gpu && matches!(self.sort, GPU | VRAM) {
-                    self.sort += 1;
+                self.list.sort = (self.list.sort + 1) % COLUMNS;
+                while !gpu && matches!(self.list.sort, GPU | VRAM) {
+                    self.list.sort += 1;
                 }
-                self.sorted = None;
+                self.list.sort_again();
             }
             Key::Char('t') => {
                 self.theme = (self.theme + 1) % self.themes.len();
@@ -207,32 +186,16 @@ impl Ui {
                     self.problem = Some(format!("the theme could not be saved: {e}"));
                 }
             }
-            Key::Enter => {
-                let key = self.selected.clone().or_else(|| self.listed.first().cloned());
-                let process = |(_, list): &(Wanted, Vec<ProcessUse>)| {
-                    list.iter().find(|p| Some(p.pid.to_string()) == key).map(|p| p.app.clone())
-                };
-                let app = match self.mode {
-                    Mode::Apps => key.clone(),
-                    Mode::Processes => view.and_then(|v| v.processes.as_ref().and_then(process)),
-                    _ => None,
-                };
-                if let Some(app) = app {
-                    self.go(Mode::App(app));
-                }
+            Key::Enter => self.open(),
+            Key::Click(line) if self.list.selected.is_some() && self.list.at(line) == self.list.selected.as_deref() => {
+                self.open()
             }
-            Key::Esc if !self.filter.is_empty() => self.filter.clear(),
-            Key::Esc if self.selected.is_some() && self.mode != Mode::Disks && !matches!(self.mode, Mode::App(_)) => {
-                self.selected = None;
-                self.scroll = 0;
+            Key::Esc if !self.list.filter.is_empty() => self.list.search(String::clear),
+            Key::Esc if self.list.selected.is_some() && matches!(self.mode, Mode::Apps | Mode::Processes) => {
+                self.list.selected = None;
             }
-            Key::Esc => self.go(Mode::Apps),
-            Key::Up => self.select(-1),
-            Key::Down => self.select(1),
-            Key::PageUp => self.select(-page),
-            Key::PageDown => self.select(page),
-            Key::Home => self.select(-1_000_000),
-            Key::End => self.select(1_000_000),
+            Key::Esc => self.go(if self.from_all && self.mode != Mode::Processes { Mode::Processes } else { Mode::Apps }),
+            _ if self.mode != Mode::Disks => self.list.key(key),
             _ => {}
         }
         Action::Nothing
@@ -309,13 +272,10 @@ impl Ui {
         let y = y + second;
         let area = (0, y, w, h - 1 - y);
         match self.mode.clone() {
-            Mode::Apps => self.apps(&mut c, &x, area, frozen.is_some()),
-            Mode::Processes => self.processes(&mut c, &x, area, frozen.is_some(), None),
+            Mode::Apps => self.apps(&mut c, &x, area, frozen.is_some(), false),
+            Mode::Processes => self.apps(&mut c, &x, area, frozen.is_some(), true),
             Mode::App(key) => self.details(&mut c, &x, area, frozen.is_some(), &key),
-            Mode::Disks => {
-                self.listed.clear();
-                panels::disk_details(&mut c, &x, area);
-            }
+            Mode::Disks => panels::disk_details(&mut c, &x, area),
         }
         self.footer(&mut c, &t, frozen.is_some());
         if self.help {
@@ -349,7 +309,7 @@ impl Ui {
         if self.typing {
             let end = c.put(2, y, " / ", t.on(t.main[1], t.ink), true);
             c.shade(2, y, 3, t.main[1]);
-            let end = c.put(end + 1, y, &self.filter, t.text, true);
+            let end = c.put(end + 1, y, &self.list.filter, t.text, true);
             let end = c.put(end, y, "▏", t.main[0], false);
             c.put(end + 3, y, "Enter keeps the search, Esc clears it", t.label, false);
             return;
@@ -357,7 +317,7 @@ impl Ui {
         let theme = if c.w >= 140 { format!("theme: {}", t.name) } else { "theme".into() };
         let back = match self.mode {
             Mode::App(_) | Mode::Disks | Mode::Processes => Some(("Esc", "back")),
-            Mode::Apps if self.selected.is_some() || !self.filter.is_empty() => Some(("Esc", "clear")),
+            Mode::Apps if self.list.selected.is_some() || !self.list.filter.is_empty() => Some(("Esc", "clear")),
             Mode::Apps => None,
         };
         let open = matches!(self.mode, Mode::Apps | Mode::Processes).then_some(("Enter", "open app"));
@@ -366,6 +326,7 @@ impl Ui {
             open,
             back,
             Some(("Tab", if self.mode == Mode::Processes { "apps" } else { "processes" })),
+            open.is_some().then_some(("← →", "fold")),
             (self.mode != Mode::Disks).then_some(("/", "search")),
             (self.mode != Mode::Disks).then_some(("s", "sort")),
             Some(("d", if self.mode == Mode::Disks { "apps" } else { "disks" })),
@@ -373,107 +334,64 @@ impl Ui {
             Some(("?", "help")),
             Some(("q", "quit")),
         ];
+        let mut keys: Vec<(&str, &str)> = keys.into_iter().flatten().collect();
+        let long = |keys: &[(&str, &str)], gap: i32| keys.iter().map(|(k, t)| width(k) + width(t) + 3 + gap).sum::<i32>();
+        // The help lists all of them, so the less common ones may go.
+        for less in ["← →", "s", "d", "/"] {
+            if long(&keys, 1) > c.w - 2 {
+                keys.retain(|(key, _)| *key != less);
+            }
+        }
+        let gap = (1..=3).rev().find(|gap| long(&keys, *gap) <= c.w - 2).unwrap_or(1);
         let mut x = 2;
-        for (key, text) in keys.into_iter().flatten() {
+        for (key, text) in keys {
             let end = c.put(x, y, &format!(" {key} "), t.on(t.main[1], t.ink), true);
             c.shade(x, y, end - x, t.main[1]);
-            x = c.put(end + 1, y, text, t.label, false) + 3;
+            x = c.put(end + 1, y, text, t.label, false) + gap;
         }
         if let Some(problem) = &self.problem {
             c.clip(x, y, problem, c.w - x - 1, t.heat[4], true);
         }
     }
 
-    /// Sorts rarely, and not at all while something is selected.
-    fn arrange(&mut self, rows: &mut [Row], frozen: bool) {
-        let due = self.sorted.is_none_or(|at| at.elapsed() >= CALM && self.selected.is_none() && !frozen);
-        if due {
-            let by = self.sort;
-            rows.sort_by(|a, b| b.values[by].unwrap_or(-1.0).total_cmp(&a.values[by].unwrap_or(-1.0)).then(a.key.cmp(&b.key)));
-            self.order = rows.iter().map(|r| r.key.clone()).collect();
-            self.sorted = Some(Instant::now());
-            return;
-        }
-        let places: HashMap<&str, usize> = self.order.iter().enumerate().map(|(i, k)| (k.as_str(), i)).collect();
-        rows.sort_by_key(|r| places.get(r.key.as_str()).copied().unwrap_or(usize::MAX));
-    }
-
-    /// Draws the rows that fit and puts the rest into one line, so that the sum stays right.
-    #[allow(clippy::too_many_arguments)]
-    fn table(
-        &mut self,
-        c: &mut Canvas,
-        x: &Context,
-        area: (i32, i32, i32, i32),
-        frozen: bool,
-        title: &str,
-        mut rows: Vec<Row>,
-        rest: Row,
-        fixed: Vec<Row>,
-        total: Row,
-    ) {
-        self.arrange(&mut rows, frozen);
-        let top = table::highest(&rows);
-        let filter = self.filter.to_lowercase();
-        let (rows, hidden): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(|r| r.name.to_lowercase().contains(&filter));
-        self.listed = rows.iter().map(|r| r.key.clone()).collect();
-        // Two borders, the titles, the line for the rest and the total.
-        let room = (area.3 - 5 - fixed.len() as i32).max(1) as usize;
-        self.page = room;
-        if let Some(at) = self.selected.as_ref().and_then(|s| self.listed.iter().position(|k| k == s)) {
-            self.scroll = self.scroll.clamp((at + 1).saturating_sub(room), at);
-        }
-        self.scroll = self.scroll.min(rows.len().saturating_sub(room));
-        let mut rest = rest;
-        let shown = self.scroll..(self.scroll + room).min(rows.len());
-        let others = rows.iter().enumerate().filter(|(i, _)| !shown.contains(i)).map(|(_, r)| r).chain(&hidden);
-        let mut count = 0;
-        for row in others {
-            count += 1;
-            for (sum, value) in rest.values.iter_mut().zip(row.values) {
-                *sum = sum.map(|s| s + value.unwrap_or(0.0));
-            }
-        }
-        if count > 0 {
-            let kind = if self.scroll == 0 && self.sort == USED && hidden.is_empty() { "smaller" } else { "other" };
-            rest.name = format!("{count} {kind} {}", rest.name);
-        } else {
-            rest.name = "closed".into();
-        }
-        let right = if self.filter.is_empty() {
-            "bars compare with the biggest in the column".to_string()
-        } else {
-            format!("only names with \"{}\"", self.filter)
-        };
-        let selected = self.selected.clone();
-        table::draw(c, x, area, title, &right, self.sort, &rows[shown], selected.as_deref(), &rest, &fixed, &total, &top);
-    }
-
-    fn apps(&mut self, c: &mut Canvas, x: &Context, area: (i32, i32, i32, i32), frozen: bool) {
+    /// All apps with the programs they started, or with every single process.
+    fn apps(&mut self, c: &mut Canvas, x: &Context, area: (i32, i32, i32, i32), frozen: bool, all: bool) {
         let f = &x.v.frame;
         let t = x.t;
         let mem = f.mem.unwrap_or_default();
-        let rows = f.apps.iter().map(|a| {
-            let io = a.traffic();
-            Row {
-                key: a.key.clone(),
-                name: a.name.clone(),
-                color: x.color(&a.key),
-                strong: x.colors.contains_key(&a.key),
-                spark: Some(x.v.history.app(&a.key, 64, |p| p.cpu)),
-                values: [
-                    Some(a.used as f64),
-                    Some(a.cached as f64),
-                    a.swap.map(|s| s as f64),
-                    Some(100.0 * a.cpu / x.threads()),
-                    Some(a.gpu),
-                    Some(a.vram as f64),
-                    io.map(|r| r.read),
-                    io.map(|r| r.write),
-                ],
-                ..Row::default()
-            }
-        });
+        let mut processes: HashMap<&str, Vec<&ProcessUse>> = HashMap::new();
+        for p in &x.v.processes {
+            processes.entry(&p.app).or_default().push(p);
+        }
+        let groups: Vec<Group> = f
+            .apps
+            .iter()
+            .map(|a| {
+                let io = a.traffic();
+                let row = Row {
+                    key: a.key.clone(),
+                    name: a.name.clone(),
+                    pid: if a.pids.len() > 1 { format!("×{}", a.pids.len()) } else { String::new() },
+                    color: x.color(&a.key),
+                    strong: x.colors.contains_key(&a.key),
+                    spark: Some(x.v.history.app(&a.key, 64, |p| p.cpu)),
+                    values: [
+                        Some(a.used as f64),
+                        Some(a.cached as f64),
+                        a.swap.map(|s| s as f64),
+                        Some(100.0 * a.cpu / x.threads()),
+                        Some(a.gpu),
+                        Some(a.vram as f64),
+                        io.map(|r| r.read),
+                        io.map(|r| r.write),
+                    ],
+                    ..Row::default()
+                };
+                let list = processes.get(a.key.as_str()).map_or(&[][..], Vec::as_slice);
+                let children = self.programs(x, &row, list, all);
+                Group { row, children }
+            })
+            .collect();
         let (mut closed, mut nobody) = (Rate::default(), Rate::default());
         for (cause, r) in f.disks.iter().flat_map(|d| &d.causes) {
             let sum = match cause {
@@ -484,8 +402,7 @@ impl Ui {
             sum.read += r.read;
             sum.write += r.write;
         }
-        let rows: Vec<Row> = rows.collect();
-        let sum = |i: usize| rows.iter().filter_map(|r| r.values[i]).sum::<f64>();
+        let sum = |i: usize| groups.iter().filter_map(|g| g.row.values[i]).sum::<f64>();
         let gpu: f64 = f.gpus.iter().filter_map(|g| g.percent).map(f64::from).sum();
         let vram: f64 = f.gpus.iter().filter_map(|g| g.vram_used).sum::<u64>() as f64;
         let disks = f
@@ -495,10 +412,13 @@ impl Ui {
             .fold(Rate::default(), |a, b| Rate { read: a.read + b.read, write: a.write + b.write });
 
         let mut rest = Row::line("apps", t.other);
-        rest.values[USED] = Some((mem.apps as f64 - sum(USED)).max(0.0));
-        rest.values[CPU] = Some(100.0 * f.cpu.by_closed / x.threads());
-        rest.values[READ] = Some(closed.read);
-        rest.values[WRITE] = Some(closed.write);
+        let mut gone = Row::line("closed apps", t.other);
+        gone.values[USED] = Some((mem.apps as f64 - sum(USED)).max(0.0));
+        gone.values[CACHED] = Some((mem.cached_by_apps as f64 - sum(CACHED)).max(0.0));
+        gone.values[SWAP] = Some(f.closed_swap as f64);
+        gone.values[CPU] = Some(100.0 * f.cpu.by_closed / x.threads());
+        gone.values[READ] = Some(closed.read);
+        gone.values[WRITE] = Some(closed.write);
         let mut zram = Row::line("zram", t.zram);
         zram.values[USED] = Some(mem.zram as f64);
         let mut kernel = Row::line("kernel", t.kernel);
@@ -506,8 +426,8 @@ impl Ui {
         kernel.values[CPU] = Some(100.0 * f.cpu.by_kernel / x.threads());
         let mut open = Row::line("unassigned", t.unassigned);
         open.values[USED] = Some(mem.unassigned as f64);
-        open.values[CACHED] = Some((mem.cached as f64 - sum(CACHED)).max(0.0));
-        open.values[SWAP] = Some((mem.swap_used as f64 - sum(SWAP)).max(0.0));
+        open.values[CACHED] = Some((mem.cached - mem.cached_by_apps) as f64);
+        open.values[SWAP] = Some((mem.swap_used as f64 - sum(SWAP) - f.closed_swap as f64).max(0.0));
         open.values[GPU] = Some((gpu - sum(GPU)).max(0.0));
         open.values[VRAM] = Some((vram - sum(VRAM)).max(0.0));
         open.values[READ] = Some(nobody.read);
@@ -523,65 +443,73 @@ impl Ui {
             Some(disks.read),
             Some(disks.write),
         ];
-        self.table(c, x, area, frozen, "Apps", rows, rest, vec![zram, kernel, open], total);
+        let title = if all { "All processes" } else { "Apps" };
+        let mut fixed = vec![zram, kernel, open];
+        if area.3 >= 16 {
+            fixed.insert(0, gone);
+        } else {
+            // In a small window every line counts.
+            rest.values = gone.values;
+        }
+        let around = Around { title, wide: all, rest, fixed, total };
+        self.list.draw(c, x, area, frozen, groups, around);
     }
 
-    /// Single processes, of one app or of all.
-    fn processes(&mut self, c: &mut Canvas, x: &Context, area: (i32, i32, i32, i32), frozen: bool, app: Option<&App>) {
+    /// The lines below an app: every process, or only the large programs it started.
+    fn programs(&self, x: &Context, app: &Row, list: &[&ProcessUse], all: bool) -> Vec<Row> {
+        // Many browsers and others consist of the same program many times. That is no news.
+        let main = app.name.split(" · ").next().unwrap_or("");
+        let first = list.iter().min_by_key(|p| p.start).map_or("", |p| p.program.as_str());
+        let folded = self.list.is_folded(&app.key);
+        let mut programs: Vec<Vec<&ProcessUse>> = Vec::new();
+        for p in list {
+            match programs.iter_mut().find(|same| folded && same[0].program == p.program) {
+                Some(same) => same.push(p),
+                None => programs.push(vec![p]),
+            }
+        }
+        let rows = programs.into_iter().map(|same| {
+            let program = &same[0].program;
+            let mut row = process(x, same[0]);
+            if same.len() > 1 {
+                for p in &same[1..] {
+                    for (sum, value) in row.values.iter_mut().zip(process(x, p).values) {
+                        *sum = sum.zip(value).map(|(a, b)| a + b).or(*sum).or(value);
+                    }
+                }
+                // Shared memory counts in every process, but it cannot be more than the app has.
+                for (sum, most) in row.values.iter_mut().zip(app.values) {
+                    *sum = sum.map(|s| s.min(most.unwrap_or(s)));
+                }
+                // Cached files are shared so often that their sum would mean nothing.
+                row.values[CACHED] = None;
+                row.name = format!("{program} ×{}", same.len());
+                row.pid.clear();
+                row.key.clone_from(program);
+            } else if !all {
+                row.name.clone_from(program);
+            }
+            row.key = format!("{}\n{}", app.key, row.key);
+            row.child = true;
+            row.color = app.color.mix(x.t.panel, 0.3);
+            // What is shown already may shrink a little before it goes.
+            let least = if self.list.has(&row.key) { 0.5 } else { 1.0 };
+            let large = LARGE.iter().any(|(column, value)| row.values[*column].unwrap_or(0.0) >= value * least);
+            row.minor = !(all || large && !program.eq_ignore_ascii_case(main) && program != first);
+            row
+        });
+        rows.collect()
+    }
+
+    /// The single processes of one app.
+    fn processes(&mut self, c: &mut Canvas, x: &Context, area: (i32, i32, i32, i32), frozen: bool, app: &App) {
         let t = x.t;
-        let wanted = app.map_or(Wanted::All, |a| Wanted::App(a.key.clone()));
-        let list = x.v.processes.as_ref().filter(|(w, _)| *w == wanted).map(|(_, l)| l);
-        let Some(list) = list else {
-            c.card(t, area.0, area.1, area.2, area.3, "Processes", "", &t.main);
-            let text = if frozen {
-                "Single processes were not recorded when the screen was frozen. Space continues."
-            } else {
-                "reading"
-            };
-            c.put(area.0 + 3, area.1 + 2, text, t.label, false);
-            self.listed.clear();
-            return;
-        };
-        let gpu = |pid: i32, f: fn(&crate::gpu::Gpu, i32) -> f64| x.v.frame.gpus.iter().map(|g| f(g, pid)).sum::<f64>();
-        let rows: Vec<Row> = list
-            .iter()
-            .map(|p| Row {
-                key: p.pid.to_string(),
-                name: format!("{} {}", p.pid, short_command(&p.command)),
-                color: x.color(&p.app),
-                strong: x.colors.contains_key(&p.app),
-                note: if app.is_none() { p.app_name.clone() } else { String::new() },
-                process: true,
-                values: [
-                    Some(p.used as f64),
-                    Some(p.cached as f64),
-                    Some(p.swap as f64),
-                    p.cpu.map(|v| 100.0 * v / x.threads()),
-                    Some(gpu(p.pid, |g, pid| g.percent_of(pid))),
-                    Some(gpu(p.pid, |g, pid| g.vram_by_pid.get(&pid).map_or(0.0, |v| *v as f64))),
-                    p.io.map(|r| r.read),
-                    p.io.map(|r| r.write),
-                ],
-                ..Row::default()
-            })
-            .collect();
-        let total: [f64; COLUMNS] = match app {
-            Some(a) => {
-                let io = a.traffic().unwrap_or_default();
-                let cpu = 100.0 * a.cpu / x.threads();
-                [a.used as f64, a.cached as f64, a.swap.unwrap_or(0) as f64, cpu, a.gpu, a.vram as f64, io.read, io.write]
-            }
-            None => {
-                let m = x.v.frame.mem.unwrap_or_default();
-                let gpus = &x.v.frame.gpus;
-                let io = x.v.frame.disks.iter().filter_map(|d| d.rate);
-                let (read, write) = io.fold((0.0, 0.0), |(r, w), d| (r + d.read, w + d.write));
-                let percent = gpus.iter().filter_map(|g| g.percent).map(f64::from).sum();
-                let vram = gpus.iter().filter_map(|g| g.vram_used).sum::<u64>() as f64;
-                let cpu = 100.0 * x.v.frame.cpu.busy / x.threads();
-                [m.used as f64, m.cached as f64, m.swap_used as f64, cpu, percent, vram, read, write]
-            }
-        };
+        let rows = x.v.processes.iter().filter(|p| p.app == app.key).map(|p| process(x, p));
+        let groups: Vec<Group> = rows.map(|row| Group { row, children: Vec::new() }).collect();
+        let io = app.traffic().unwrap_or_default();
+        let cpu = 100.0 * app.cpu / x.threads();
+        let swap = app.swap.unwrap_or(0) as f64;
+        let total = [app.used as f64, app.cached as f64, swap, cpu, app.gpu, app.vram as f64, io.read, io.write];
         // What the processes do not have alone: shared memory, the kernel's part, ended ones.
         let mut shared = Row::line("shared, kernel, ended", t.kernel);
         let mut rest = Row::line("processes", t.other);
@@ -591,28 +519,14 @@ impl Ui {
             rest.values[i] = None;
         }
         for i in [USED, SWAP, CPU, GPU, VRAM] {
-            let sum: f64 = rows.iter().filter_map(|r| r.values[i]).sum();
-            let known = i != CPU || rows.iter().any(|r| r.values[CPU].is_some());
+            let sum: f64 = groups.iter().filter_map(|g| g.row.values[i]).sum();
+            let known = i != CPU || groups.iter().any(|g| g.row.values[CPU].is_some());
             shared.values[i] = known.then_some((total[i] - sum).max(0.0));
         }
         let mut sum = Row::line("Total", t.text);
         sum.values = total.map(Some);
-        let title = if app.is_some() { "Processes" } else { "All processes" };
-        let mut fixed = vec![shared];
-        if let (None, Some(m)) = (app, x.v.frame.mem) {
-            let mut zram = Row::line("zram", t.zram);
-            zram.values[USED] = Some(m.zram as f64);
-            let mut nobody = Row::line("unassigned", t.unassigned);
-            nobody.values[USED] = Some(m.unassigned as f64);
-            for i in [GPU, VRAM] {
-                nobody.values[i] = fixed[0].values[i].replace(0.0);
-            }
-            let named = (m.zram + m.unassigned) as f64;
-            fixed[0].values[USED] = fixed[0].values[USED].map(|v| (v - named).max(0.0));
-            fixed.insert(0, zram);
-            fixed.push(nobody);
-        }
-        self.table(c, x, area, frozen, title, rows, rest, fixed, sum);
+        let around = Around { title: "Processes", wide: true, rest, fixed: vec![shared], total: sum };
+        self.list.draw(c, x, area, frozen, groups, around);
     }
 
     fn details(&mut self, c: &mut Canvas, x: &Context, area: (i32, i32, i32, i32), frozen: bool, key: &str) {
@@ -621,7 +535,6 @@ impl Ui {
         let Some(app) = x.app(key) else {
             c.card(t, left, y, w, h, "Closed", "", &t.main);
             c.put(left + 3, y + 2, "This app is not running any more. Esc goes back.", t.label, false);
-            self.listed.clear();
             return;
         };
         let app = app.clone();
@@ -648,36 +561,59 @@ impl Ui {
             c.card(t, at, y, wide, high, &title, &right, &colors);
             c.graph(at + 2, y + 1, wide - 4, high - 2, &all, most.max(least), &colors, t.track);
         }
-        self.processes(c, x, (left, y + high, w, h - high), frozen, Some(&app));
+        self.processes(c, x, (left, y + high, w, h - high), frozen, &app);
     }
 }
 
-/// The program without its folder, then its arguments.
-fn short_command(command: &str) -> String {
-    let (program, rest) = command.split_once(' ').unwrap_or((command, ""));
-    format!("{} {rest}", program.rsplit('/').next().unwrap_or(program)).trim_end().to_string()
+/// From where on a program gets a line of its own below its app: bytes, percent, bytes per second.
+const LARGE: [(usize, f64); 6] = [(USED, 2.5e8), (CPU, 1.0), (GPU, 5.0), (VRAM, 2.5e8), (READ, 5e6), (WRITE, 5e6)];
+
+fn process(x: &Context, p: &ProcessUse) -> Row {
+    let gpu = |f: fn(&crate::gpu::Gpu, i32) -> f64| Some(x.v.frame.gpus.iter().map(|g| f(g, p.pid)).sum::<f64>());
+    Row {
+        key: p.pid.to_string(),
+        name: format!("{} {}", p.program, p.arguments).trim_end().to_string(),
+        pid: p.pid.to_string(),
+        color: x.color(&p.app),
+        process: true,
+        values: [
+            Some(p.used as f64),
+            Some(p.cached as f64),
+            Some(p.swap as f64),
+            p.cpu.map(|v| 100.0 * v / x.threads()),
+            gpu(|g, pid| g.percent_of(pid)),
+            gpu(|g, pid| g.vram_by_pid.get(&pid).map_or(0.0, |v| *v as f64)),
+            p.io.map(|r| r.read),
+            p.io.map(|r| r.write),
+        ],
+        ..Row::default()
+    }
 }
 
 fn help(c: &mut Canvas, t: &Theme) {
-    const TEXT: [(&str, &str); 22] = [
+    const TEXT: [(&str, &str); 26] = [
         ("used", "RAM the programs themselves occupy. Only closing them frees it."),
         ("cached", "Files the kernel keeps in RAM for speed. It drops them when RAM is needed."),
         ("swap", "Memory moved out of the way. With zram it is compressed and stays in RAM."),
         ("zram", "The RAM that compressed swap takes. It is part of \"used\"."),
+        ("closed apps", "What programs left behind that have ended. Mostly files kept in RAM."),
         ("kernel", "RAM and CPU time of the kernel that belong to no app."),
         ("unassigned", "In use, but the kernel does not say by whom. Often drivers."),
         ("", ""),
-        ("~", "An estimate. The graphics driver only takes samples per program. Single processes"),
-        ("", "can share cached files, and the kernel counts their swapping as disk traffic."),
+        ("~", "An estimate. The graphics driver only takes samples per program. Processes can"),
+        ("", "share cached files, and the kernel counts their swapping as disk traffic."),
         ("·", "Nothing, or too little to show."),
         ("—", "Not known. exactop never shows an old value instead."),
         ("CPU %", "Of the whole processor. 100% means every thread is busy."),
+        ("×8", "The number of processes."),
         ("busy", "How much of the time a disk was working."),
         ("system services", "The kernel counts their disk traffic only together."),
         ("", ""),
         ("Space", "Freeze the whole screen. Recording goes on in the background."),
-        ("↑ ↓ Enter", "Select a line and open the app. Rows stay in place while selected."),
-        ("Tab", "All single processes instead of apps."),
+        ("↑ ↓ Enter", "Select a line and open its app. Lines stay in order while one is selected."),
+        ("Page ↑ ↓, wheel", "Scroll. Hold Shift to select text with the mouse."),
+        ("← →", "One line for equal programs, or one each. For the selected app or for all."),
+        ("Tab", "Every single process below its app, instead of only the large programs."),
         ("/ s", "Search by name, sort by the next column."),
         ("d", "All disks with everyone who causes traffic."),
         ("t", "Next theme. Own ones go to ~/.config/exactop/themes/."),

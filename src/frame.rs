@@ -115,6 +115,7 @@ pub struct Frame {
     pub mem: Option<Memory>,
     /// RAM still charged for apps that are already closed.
     pub closed_used: u64,
+    pub closed_swap: u64,
     pub cpu: Cpu,
     pub apps: Vec<App>,
     pub disks: Vec<DiskUse>,
@@ -200,6 +201,7 @@ impl Frame {
                     continue;
                 }
                 frame.closed_used += used;
+                frame.closed_swap += swap;
                 closed_cached += cached;
                 frame.cpu.by_closed += own_cpu;
                 let split = group.children.iter().all(|c| io[*c].is_some());

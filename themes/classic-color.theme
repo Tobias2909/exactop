@@ -1,0 +1,25 @@
+name = Classic Color
+# Every kind of hardware has its own color, also in the list.
+background = #161616
+panel = #1e1e1e
+row = #272727
+track = #393939
+text = #f2f2f2
+label = #b4b4b4
+dim = #757575
+ink = #101010
+header = #ffffff
+main = #8c8c8c #6e6e6e #505050
+cpu = #4f9cf0 #4a8be6 #3f74d0
+gpu = #f0555a #e8484f #c93a48
+heat = #8f7a4a #d9a441 #f0983a #f07034 #f04438
+apps = #4f9cf0 #f0883e #39c5cf #e5534b #e3c04a #b083f0 #5fbf6a
+other = #8c8c8c
+zram = #8d6fd6
+kernel = #6e6e6e
+unassigned = #9c5a78
+cached = #5f4f94
+memory = #b583f5 #9a68e8 #7655b8
+disks = #4fbf67 #7cc95f #b9d458
+temperatures = #f0983a #e88a3c #3fc1c9
+fans = #3fc1c9

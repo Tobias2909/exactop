@@ -1,4 +1,4 @@
-//! The list: one line per app or process, the same columns for both.
+//! How the list looks: one line per app or process, the same columns for both.
 use super::{Context, rate};
 use crate::canvas::{Canvas, width};
 use crate::theme::{Rgb, Theme, ramp};
@@ -29,8 +29,14 @@ const SHAPES: [(&str, &str, i32, i32); COLUMNS] = [
 pub struct Row {
     pub key: String,
     pub name: String,
-    /// The app a process belongs to.
-    pub note: String,
+    /// The process ID, or how many processes there are.
+    pub pid: String,
+    /// Belongs to the app above.
+    pub child: bool,
+    /// The last one below its app.
+    pub last: bool,
+    /// Only shown when someone searches for it.
+    pub minor: bool,
     pub color: Rgb,
     pub strong: bool,
     /// `None` means not known, which is something else than zero.
@@ -46,7 +52,10 @@ impl Default for Row {
         Row {
             key: String::new(),
             name: String::new(),
-            note: String::new(),
+            pid: String::new(),
+            child: false,
+            last: false,
+            minor: false,
             color: Rgb(0, 0, 0),
             strong: false,
             values: [Some(0.0); COLUMNS],
@@ -61,6 +70,23 @@ impl Row {
     pub fn line(name: &str, color: Rgb) -> Row {
         Row { name: name.into(), color, ..Row::default() }
     }
+
+    /// The same line for something that is gone and needs nothing any more.
+    pub fn ended(&self) -> Row {
+        let (key, name, color) = (self.key.clone(), self.name.clone(), self.color);
+        Row { key, name, color, pid: "ended".into(), child: self.child, ..Row::default() }
+    }
+}
+
+/// What a list has besides its lines.
+pub struct Around {
+    pub title: &'static str,
+    /// Whether the names need room for whole commands.
+    pub wide: bool,
+    /// Everything that is not on the screen.
+    pub rest: Row,
+    pub fixed: Vec<Row>,
+    pub total: Row,
 }
 
 pub struct Top {
@@ -69,7 +95,7 @@ pub struct Top {
 }
 
 /// The highest value of each column, which the bars are compared with.
-pub fn highest(rows: &[Row]) -> Top {
+pub fn highest<'a>(rows: impl Iterator<Item = &'a Row>) -> Top {
     let mut top = Top { values: [1e-9; COLUMNS], spark: 5.0 };
     for row in rows {
         for (top, value) in top.values.iter_mut().zip(row.values) {
@@ -138,23 +164,21 @@ pub fn draw(
     c: &mut Canvas,
     x: &Context,
     area: (i32, i32, i32, i32),
-    title: &str,
     right: &str,
     sort: usize,
     rows: &[Row],
     selected: Option<&str>,
-    rest: &Row,
-    fixed: &[Row],
-    total: &Row,
+    around: &Around,
     top: &Top,
 ) {
     let t = x.t;
     let (left, y, w, h) = area;
+    let Around { title, wide, rest, fixed, total } = around;
     c.card(t, left, y, w, h, title, right, &t.main);
     let names = match w {
-        w if rows.iter().any(|r| r.process) => w / 4,
-        w if w >= 160 => 24,
-        _ => 21,
+        w if *wide => (w * 3 / 10).max(27),
+        w if w >= 160 => 32,
+        _ => 27,
     };
     let start = left + 4 + names;
     let spark = rows.iter().any(|r| r.spark.is_some());
@@ -163,13 +187,14 @@ pub fn draw(
         let Some(column) = p.column else {
             let seconds = (p.bar * 2).min(x.v.history.len() as i32);
             let long = format!("CPU, last {seconds} s");
-            c.put(p.x, y + 1, if width(&long) <= p.bar + 2 { &long } else { "history" }, t.label, false);
+            let color = t.columns.map_or(t.label, |c| c[CPU]);
+            c.put(p.x, y + 1, if width(&long) <= p.bar + 2 { &long } else { "history" }, color, false);
             continue;
         };
         let (name, unit, ..) = SHAPES[column];
         let sorted = column == sort;
         let name = if sorted { format!("{name} ▼") } else { name.to_string() };
-        let color = if sorted { t.main[0] } else { t.label };
+        let color = t.columns.map_or(if sorted { t.main[0] } else { t.label }, |c| c[column]);
         if p.bar > 0 {
             c.put(p.x, y + 1, &name, color, sorted);
             if width(&name) + width(unit) < p.end - p.x {
@@ -183,23 +208,34 @@ pub fn draw(
         }
     }
     let mut line = y + 2;
-    for (i, row) in rows.iter().enumerate() {
+    for row in rows {
         let on = selected == Some(row.key.as_str());
         if on {
             c.fill(left + 1, line, w - 2, 1, t.main[1].mix(t.panel, 0.62));
-        } else if i % 2 == 1 {
+        } else if (line - y) % 2 == 1 {
             c.fill(left + 1, line, w - 2, 1, t.row);
         }
-        let ink = if row.strong || on { t.text } else { t.text.mix(t.label, 0.45) };
+        let ink = match row {
+            r if r.pid == "ended" => t.dim,
+            r if r.strong || on => t.text,
+            r => t.text.mix(t.label, if r.child { 0.7 } else { 0.35 }),
+        };
         one(c, t, row, &places, left, line, names, ink, Some(top));
+        if on {
+            c.right(left + 2 + names, line, &row.pid, t.text, false);
+        }
         line += 1;
     }
     // The lines below stay at the bottom, however many apps there are.
     line = y + h - 3 - fixed.len() as i32;
-    for (i, row) in [rest].into_iter().chain(fixed).enumerate() {
+    for row in [rest].into_iter().chain(fixed) {
         // Striped like the rows above, so that the eye finds the way to the numbers.
-        if i % 2 == 1 {
+        if (line - y) % 2 == 1 {
             c.fill(left + 1, line, w - 2, 1, t.row);
+        }
+        if row.name.is_empty() {
+            line += 1;
+            continue;
         }
         one(c, t, row, &places, left, line, names, t.label, None);
         line += 1;
@@ -218,19 +254,21 @@ pub fn draw(
 
 #[allow(clippy::too_many_arguments)]
 fn one(c: &mut Canvas, t: &Theme, row: &Row, places: &[Place], left: i32, y: i32, names: i32, ink: Rgb, top: Option<&Top>) {
-    c.put(left + 2, y, "●", row.color, false);
-    let strong = row.strong && top.is_some();
-    if row.note.is_empty() {
-        c.clip(left + 4, y, &row.name, names - 1, ink, strong);
+    let end = left + 2 + names;
+    let at = if row.child {
+        c.put(left + 4, y, if row.last { "└" } else { "├" }, row.color, false);
+        left + 6
     } else {
-        let end = c.clip(left + 4, y, &row.name, names - 20, ink, strong);
-        let room = (left + 4 + names - end - 3).min(18);
-        c.clip(left + 4 + names - 19, y, &row.note, room.max(17), t.label, false);
-    }
+        c.put(left + 2, y, "●", row.color, false);
+        left + 4
+    };
+    let room = end - at - if row.pid.is_empty() { 0 } else { width(&row.pid) + 1 };
+    c.clip(at, y, &row.name, room, ink, row.strong && top.is_some());
+    c.right(end, y, &row.pid, if row.pid.parse::<u32>().is_ok() { t.label.mix(t.dim, 0.5) } else { t.dim }, false);
     for p in places {
         let Some(column) = p.column else {
             if let Some(values) = &row.spark {
-                let color = |share: f64| row.color.mix(t.panel, share);
+                let color = |share: f64| t.columns.map_or(row.color, |c| c[CPU]).mix(t.panel, share);
                 let top = top.map_or(1.0, |t| t.spark);
                 c.graph(p.x, y, p.bar, 1, values, top, &[color(0.2), color(0.0)], color(0.6));
             }
@@ -238,10 +276,21 @@ fn one(c: &mut Canvas, t: &Theme, row: &Row, places: &[Place], left: i32, y: i32
         };
         let value = row.values[column];
         if let (Some(top), true) = (top, p.bar > 0) {
-            c.bar(t, p.x, y, p.bar, value.unwrap_or(0.0) / top.values[column], row.color);
+            let color = t.columns.map_or(row.color, |c| if row.child { c[column].mix(t.panel, 0.3) } else { c[column] });
+            c.bar(t, p.x, y, p.bar, value.unwrap_or(0.0) / top.values[column], color);
         }
         let text = value.map_or("—".to_string(), |v| text(column, v, row.process || column == GPU));
         let quiet = text == "·" || text == "—";
         c.right(p.end, y, &text, if quiet { t.dim } else { ink }, false);
+    }
+}
+
+/// Shows on the right border which part of the list is on the screen.
+pub fn scrollbar(c: &mut Canvas, t: &Theme, area: (i32, i32, i32, i32), room: usize, scroll: usize, lines: usize) {
+    let part = |n: usize| (n * room) as f64 / lines as f64;
+    let size = (part(room).round() as i32).max(1);
+    let from = (part(scroll).round() as i32).min(room as i32 - size);
+    for i in 0..size {
+        c.dot(area.0 + area.2 - 1, area.1 + 2 + from + i, '┃', t.text, None);
     }
 }

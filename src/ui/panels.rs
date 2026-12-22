@@ -51,16 +51,16 @@ fn legend(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, lines: i32, pa
 pub fn memory(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     let t = x.t;
     let Some(m) = x.v.frame.mem else {
-        c.card(t, left, y, w, h, "Memory", "—", &t.main);
+        c.card(t, left, y, w, h, "Memory", "—", &t.memory);
         return;
     };
     let total = m.total as f64;
-    c.card(t, left, y, w, h, "Memory", &format!("{} GiB total   {} GiB free", gib(total), gib(m.free as f64)), &t.main);
+    c.card(t, left, y, w, h, "Memory", &format!("{} GiB total   {} GiB free", gib(total), gib(m.free as f64)), &t.memory);
     let zram = format!("{} GiB as zram", gib(m.zram as f64));
     let big = [
-        (m.used, "GiB used", "by apps and system", [t.main[0], t.main[1]]),
-        (m.cached, "GiB cached", "can be freed", [t.main[2].mix(t.text, 0.35), t.main[2]]),
-        (m.swap_used, "GiB in swap", if m.zram > 0 { zram.as_str() } else { "" }, [t.main[1], t.cpu[0]]),
+        (m.used, "GiB used", "by apps and system", [t.memory[0], t.memory[1]]),
+        (m.cached, "GiB cached", "can be freed", [t.memory[2].mix(t.text, 0.35), t.memory[2]]),
+        (m.swap_used, "GiB in swap", if m.zram > 0 { zram.as_str() } else { "" }, [t.swap[0], t.swap[1]]),
     ];
     let wide = w >= 106;
     let tall = h >= 14;
@@ -115,9 +115,8 @@ pub fn cpu(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     c.card(t, left, y, w, h, "CPU", &facts.into_iter().flatten().collect::<Vec<_>>().join("   "), &t.cpu);
     let side = if w >= 106 { 55 } else { (w * 6 / 10).max(34) };
     let graph = w - side - if w >= 106 { 8 } else { 5 };
-    let colors = [t.main[2], t.main[1], t.main[0]];
     let values = x.v.history.last(graph * 2, |p| p.cpu);
-    c.graph(left + 2, y + 2, graph, h - 3, &values, 100.0, &colors, t.track);
+    c.graph(left + 2, y + 2, graph, h - 3, &values, 100.0, &t.cpu_graph, t.track);
     let caption = format!("last {} s, scale 0-100%", values.len());
     c.put(left + 2, y + 1, if width(&caption) <= graph { &caption } else { "0-100%" }, t.dim, false);
 
@@ -191,12 +190,11 @@ pub fn gpu(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     let Some(g) = x.v.frame.gpus.first() else { return };
     let watts = g.watts.map_or("— W".into(), |v| format!("{v:.0} W"));
     let celsius = g.celsius.map_or("— °C".into(), |v| format!("{v} °C"));
-    let colors = [t.main[1], t.gpu[0], t.gpu[2]];
     c.card(t, left, y, w, h, "GPU", &format!("{watts}   {celsius}"), &t.gpu);
     let tall = h >= 12;
     let graph = if w >= 60 { w - 29 } else { w - 15 };
     let values = x.v.history.last(graph * 2, |p| p.gpu);
-    c.graph(left + 2, y + 1, graph, if tall { 4 } else { 3 }, &values, 100.0, &colors, t.track);
+    c.graph(left + 2, y + 1, graph, if tall { 4 } else { 3 }, &values, 100.0, &t.gpu_graph, t.track);
     let side = left + graph + if w >= 60 { 5 } else { 3 };
     let number = g.percent.map_or("—".to_string(), |v| v.to_string());
     let end = c.digits(side, y + 1, &number, [t.gpu[0], t.gpu[2]]);
@@ -228,7 +226,7 @@ fn heat(x: &Context, celsius: f64, to: f64) -> Rgb {
 pub fn sensors(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     let t = x.t;
     let f = &x.v.frame;
-    c.card(t, left, y, w, h, "Temperatures", "", &t.main);
+    c.card(t, left, y, w, h, "Temperatures", "", &t.temperatures);
     let wide = w >= 50;
     let middle = left + if wide { 31 } else { w / 2 + 2 };
     c.put(middle - 1, y, " Fans ", t.text, true);
@@ -285,7 +283,7 @@ pub fn sensors(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
         let line = top + i as i32;
         c.clip(middle, line, name, 6, t.label, false);
         if wide {
-            c.bar(t, middle + 7, line, w - 50, f64::from(*rpm) / f64::from(fastest), t.cpu[0]);
+            c.bar(t, middle + 7, line, w - 50, f64::from(*rpm) / f64::from(fastest), t.fans);
         }
         let end = if wide { left + w - 6 } else { left + w - 2 };
         c.right(end, line, &rpm.to_string(), t.text, true);
@@ -353,7 +351,7 @@ pub fn disks(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     let t = x.t;
     let sum = total(x);
     let right = format!("read {}   write {} MB/s", rate(sum.read), rate(sum.write));
-    c.card(t, left, y, w, h, "Disks", &right, &t.cpu);
+    c.card(t, left, y, w, h, "Disks", &right, &t.disks);
     let (name, place_w, graph) = match w {
         90.. => (20, 7, 11),
         74.. => (17, 0, 6),
@@ -362,12 +360,14 @@ pub fn disks(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     let read = left + 2 + name + place_w + 1;
     let write = read + graph + 6 + i32::from(graph > 0);
     let after = write + graph + 5;
-    c.put(if graph > 0 { read } else { read + 1 }, y + 1, "read", t.cpu[0], false);
-    c.put(write, y + 1, "write", t.main[0], false);
+    c.put(if graph > 0 { read } else { read + 1 }, y + 1, "read", t.disks[0], false);
+    c.put(write, y + 1, "write", t.write, false);
     c.right(after + 6, y + 1, "busy", t.label, false);
     c.right(after + 12, y + 1, "temp", t.label, false);
     let who = after + if graph > 0 { 15 } else { 14 };
-    c.put(who, y + 1, "most by", t.label, false);
+    // Too narrow for names, which the key "d" still shows.
+    let room = left + w - 2 - who;
+    c.put(who, y + 1, if room >= 7 { "most by" } else { "" }, t.label, false);
     for (i, d) in sorted(x).into_iter().take((h - 3).max(0) as usize).enumerate() {
         let line = y + 2 + i as i32;
         let r = d.rate.unwrap_or_default();
@@ -376,7 +376,7 @@ pub fn disks(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
         if place_w > 0 {
             c.right(read - 1, line, &place(x, d).chars().take(7).collect::<String>(), t.dim, false);
         }
-        for (at, is_read, value, least, color) in [(read, true, r.read, 1e8, t.cpu[0]), (write, false, r.write, 3e7, t.main[0])] {
+        for (at, is_read, value, least, color) in [(read, true, r.read, 1e8, t.disks[0]), (write, false, r.write, 3e7, t.write)] {
             if graph > 0 {
                 let values = traffic(x, &d.name, graph * 2, is_read);
                 let top = values.iter().copied().fold(least, f64::max);
@@ -391,14 +391,17 @@ pub fn disks(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
             Some(v) => c.right(after + 12, line, &format!("{v:.0}°"), heat(x, f64::from(v), 84.0), false),
             None => c.right(after + 12, line, "—", t.dim, false),
         }
+        if room < 7 {
+            continue;
+        }
         match d.causes.first().filter(|_| on) {
             Some((first, _)) => {
                 let (color, text) = cause(x, first);
                 c.put(who, line, "●", color, false);
-                c.clip(who + 2, line, &text, left + w - 2 - who - 2, t.text, false);
+                c.clip(who + 2, line, &text, room - 2, t.text, false);
             }
             // Commands such as waking up or flushing keep a disk busy without moving data.
-            None if d.busy.unwrap_or(0.0) >= 1.0 => _ = c.clip(who, line, "no data moved", left + w - 2 - who, t.label, false),
+            None if d.busy.unwrap_or(0.0) >= 1.0 => _ = c.clip(who, line, "no data moved", room, t.label, false),
             None => _ = c.put(who, line, "idle", t.dim, false),
         }
     }
@@ -410,7 +413,7 @@ pub fn disk_details(c: &mut Canvas, x: &Context, area: (i32, i32, i32, i32)) {
     let (left, y, w, h) = area;
     let sum = total(x);
     let right = format!("read {}   write {} MB/s", rate(sum.read), rate(sum.write));
-    c.card(t, left, y, w, h, "Disks and who uses them", &right, &t.cpu);
+    c.card(t, left, y, w, h, "Disks and who uses them", &right, &t.disks);
     let disks = sorted(x);
     if disks.is_empty() {
         return;
@@ -434,7 +437,7 @@ pub fn disk_details(c: &mut Canvas, x: &Context, area: (i32, i32, i32, i32)) {
             c.clip(left + 2, line + 2, &format!("busy {busy}   {warm}"), 26, t.label, false);
         }
         let high = (each - i32::from(each > 3)).max(1);
-        let shows = [("read", read, true, r.read, 1e8, t.cpu[0]), ("write", write, false, r.write, 3e7, t.main[0])];
+        let shows = [("read", read, true, r.read, 1e8, t.disks[0]), ("write", write, false, r.write, 3e7, t.write)];
         for (name, at, is_read, value, least, color) in shows {
             let values = traffic(x, &d.name, graph * 2, is_read);
             let top = values.iter().copied().fold(least, f64::max);
@@ -454,8 +457,8 @@ pub fn disk_details(c: &mut Canvas, x: &Context, area: (i32, i32, i32, i32)) {
             let line = line + k as i32;
             c.put(who, line, "●", color, false);
             c.clip(who + 2, line, &text, room, t.text, false);
-            c.right(who + room + 9, line, &rate(r.read), t.cpu[0], false);
-            c.right(who + room + 16, line, &rate(r.write), t.main[0], false);
+            c.right(who + room + 9, line, &rate(r.read), t.disks[0], false);
+            c.right(who + room + 16, line, &rate(r.write), t.write, false);
         }
     }
 }

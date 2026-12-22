@@ -68,14 +68,27 @@ pub struct Theme {
     pub kernel: Rgb,
     pub unassigned: Rgb,
     pub cached: Rgb,
+    // A theme may give every kind of hardware a color of its own. The others use `main`
+    // and `cpu` for these.
+    pub memory: [Rgb; 3],
+    pub disks: [Rgb; 3],
+    pub temperatures: [Rgb; 3],
+    pub fans: Rgb,
+    pub swap: [Rgb; 2],
+    pub cpu_graph: [Rgb; 3],
+    pub gpu_graph: [Rgb; 3],
+    pub write: Rgb,
+    /// One per column of the list. Without it the bars have the color of their app.
+    pub columns: Option<[Rgb; 8]>,
 }
 
-const BUILT_IN: [&str; 6] = [
+const BUILT_IN: [&str; 7] = [
     include_str!("../themes/neon.theme"),
     include_str!("../themes/sunset-drive.theme"),
     include_str!("../themes/ocean.theme"),
     include_str!("../themes/gruvbox.theme"),
     include_str!("../themes/classic.theme"),
+    include_str!("../themes/classic-color.theme"),
     include_str!("../themes/paper.theme"),
 ];
 
@@ -89,9 +102,15 @@ impl Theme {
             colors.and_then(|c| c.try_into().ok()).ok_or(format!("\"{key}\" needs {N} colors like #12ab34"))
         }
         let one = |key: &str| many::<1>(key, get(key)?).map(|c| c[0]);
+        let background = one("background")?;
+        let (main, cpu, gpu): ([Rgb; 3], [Rgb; 3], [Rgb; 3]) =
+            (many("main", get("main")?)?, many("cpu", get("cpu")?)?, many("gpu", get("gpu")?)?);
+        let topics = values.contains_key("memory");
+        let own = |key: &str, other: [Rgb; 3]| if topics { many::<3>(key, get(key)?) } else { Ok(other) };
+        let (memory, disks) = (own("memory", main)?, own("disks", cpu)?);
         Ok(Theme {
             name: get("name")?.to_string(),
-            background: one("background")?,
+            background,
             panel: one("panel")?,
             row: one("row")?,
             track: one("track")?,
@@ -100,9 +119,9 @@ impl Theme {
             dim: one("dim")?,
             ink: one("ink")?,
             header: one("header")?,
-            main: many("main", get("main")?)?,
-            cpu: many("cpu", get("cpu")?)?,
-            gpu: many("gpu", get("gpu")?)?,
+            main,
+            cpu,
+            gpu,
             heat: many("heat", get("heat")?)?,
             apps: many("apps", get("apps")?)?,
             other: one("other")?,
@@ -110,6 +129,18 @@ impl Theme {
             kernel: one("kernel")?,
             unassigned: one("unassigned")?,
             cached: one("cached")?,
+            memory,
+            disks,
+            temperatures: own("temperatures", main)?,
+            fans: if topics { one("fans")? } else { cpu[0] },
+            swap: if topics { [memory[1], memory[0]] } else { [main[1], cpu[0]] },
+            cpu_graph: if topics { [cpu[2], cpu[1], cpu[0]] } else { [main[2], main[1], main[0]] },
+            gpu_graph: if topics { gpu } else { [main[1], gpu[0], gpu[2]] },
+            write: if topics { disks[2] } else { main[0] },
+            columns: topics.then(|| {
+                let (m, c, g, d) = (memory[0], cpu[0], gpu[0], disks[0]);
+                [m, m, m, c, g, g, d, disks[2]]
+            }),
         })
     }
 

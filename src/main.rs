@@ -1,5 +1,5 @@
 use exactop::canvas::Canvas;
-use exactop::collect::{Collector, Update, Wanted};
+use exactop::collect::Collector;
 use exactop::config::Config;
 use exactop::history::History;
 use exactop::term::Terminal;
@@ -62,7 +62,6 @@ fn run(theme: Option<&str>) -> std::io::Result<()> {
     let mut history = History::default();
     let mut live: Option<View> = None;
     let mut frozen: Option<(View, Instant)> = None;
-    let mut wanted = Wanted::Nothing;
     let mut shown: Option<Canvas> = None;
     let mut drawn = Instant::now();
     loop {
@@ -79,24 +78,10 @@ fn run(theme: Option<&str>) -> std::io::Result<()> {
                 Action::Freeze => frozen = if frozen.is_some() { None } else { live.clone().map(|v| (v, Instant::now())) },
             }
         }
-        if ui.wanted() != wanted {
-            wanted = ui.wanted();
-            collector.want(wanted.clone());
-        }
         for update in collector.updates() {
             new = true;
-            match update {
-                Update::Frame(frame, places) => {
-                    history.add(&frame);
-                    let processes = live.take().and_then(|v| v.processes);
-                    live = Some(View { frame: *frame, history: history.clone(), processes, places, taken: Instant::now() });
-                }
-                Update::Processes(of, list) => {
-                    if let Some(view) = &mut live {
-                        view.processes = Some((of, list));
-                    }
-                }
-            }
+            history.add(&update.frame);
+            live = Some(View::new(update, history.clone()));
         }
         let size = terminal.size();
         let resized = shown.as_ref().is_none_or(|s| (s.w, s.h) != size);

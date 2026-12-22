@@ -1,35 +1,24 @@
 //! Checks the finished screen: that every size works and that what is shown adds up.
 use exactop::Paths;
 use exactop::canvas::Canvas;
-use exactop::collect::{Collector, Update, Wanted};
+use exactop::collect::{Collector, ProcessUse};
 use exactop::config::Config;
 use exactop::history::History;
 use exactop::term::Key;
 use exactop::ui::{Action, Ui, View};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-/// Real data of this computer, with all single processes.
+/// Real data of this computer.
 fn view() -> View {
     let collector = Collector::start(Paths::default()).unwrap();
-    collector.want(Wanted::All);
     let mut history = History::default();
-    let mut view: Option<View> = None;
     let start = Instant::now();
     loop {
         for update in collector.updates() {
-            match update {
-                Update::Frame(frame, places) => {
-                    history.add(&frame);
-                    view = Some(View { frame: *frame, history: history.clone(), processes: None, places, taken: Instant::now() });
-                }
-                // Load is only known once every process was seen twice.
-                Update::Processes(wanted, list) => {
-                    if let (Some(v), true) = (&mut view, list.iter().any(|p| p.cpu.is_some()) && history.len() >= 3) {
-                        v.processes = Some((wanted, list));
-                        return view.unwrap();
-                    }
-                }
+            history.add(&update.frame);
+            if history.len() >= 3 {
+                return View::new(update, history);
             }
         }
         assert!(start.elapsed() < Duration::from_secs(20), "no data");
@@ -67,7 +56,9 @@ fn check_sums(c: &Canvas, title: &str) {
     let last = lines.iter().rposition(|l| text(l).contains(" Total ")).expect("no total");
     let mut checked = 0;
     for (end, total) in words(&lines[last]).into_iter().filter(|(_, w)| w.ends_with(|c: char| c.is_ascii_digit() || c == '%')) {
-        let cells: Vec<String> = lines[first..last].iter().filter_map(|l| words(l).remove(&end)).collect();
+        // Programs are already part of the app above them.
+        let apps = lines[first..last].iter().filter(|l| !matches!(l[4], '├' | '└'));
+        let cells: Vec<String> = apps.filter_map(|l| words(l).remove(&end)).collect();
         // Unknown values are allowed to be missing in the sum, but then it proves nothing.
         if cells.iter().any(|c| c == "—") {
             continue;
@@ -95,21 +86,39 @@ fn every_column_on_the_screen_adds_up() {
     // Also in the middle of the list, and with only some of the apps.
     for _ in 0..3 {
         ui.key(Key::PageDown, Some(&v));
+        check_sums(&ui.draw(Some(&v), None, 160, 45), " Apps ");
     }
-    check_sums(&ui.draw(Some(&v), None, 160, 45), " Apps ");
     for key in [Key::Char('/'), Key::Char('e'), Key::Enter] {
         ui.key(key, Some(&v));
     }
     check_sums(&ui.draw(Some(&v), None, 223, 57), " Apps ");
     ui.key(Key::Tab, Some(&v));
     check_sums(&ui.draw(Some(&v), None, 223, 57), " All processes ");
+    for _ in 0..3 {
+        ui.key(Key::PageDown, Some(&v));
+        check_sums(&ui.draw(Some(&v), None, 223, 57), " All processes ");
+    }
 }
 
 #[test]
 fn every_size_theme_and_view_can_be_drawn() {
     let v = view();
     let mut ui = ui();
-    let views = [Key::Esc, Key::Tab, Key::Char('d'), Key::Char('d'), Key::Enter, Key::Char('?'), Key::Esc, Key::Char('/')];
+    let views = [
+        Key::Esc,
+        Key::End,
+        Key::Down,
+        Key::Tab,
+        Key::Left,
+        Key::End,
+        Key::WheelUp,
+        Key::Char('d'),
+        Key::Char('d'),
+        Key::Enter,
+        Key::Char('?'),
+        Key::Esc,
+        Key::Char('/'),
+    ];
     for key in views {
         assert_eq!(ui.key(key, Some(&v)), Action::Nothing);
         for w in (0..300).step_by(7) {
@@ -146,4 +155,105 @@ fn a_selected_row_stays_where_it_is() {
     // Everything changes, but the order only does after nothing is selected any more.
     v.frame.apps.iter_mut().for_each(|a| a.used = if a.name == second { 1 << 34 } else { a.used });
     assert_eq!(find(&ui.draw(Some(&v), None, 223, 57), &second), before);
+}
+
+/// The view with three more programs in its largest app: two equal ones and a small one.
+fn with_games() -> (View, String) {
+    let mut v = view();
+    let app = v.frame.apps.iter().max_by_key(|a| a.used).unwrap().clone();
+    let game = |pid, program: &str, used| ProcessUse {
+        pid,
+        start: u64::MAX,
+        program: program.into(),
+        arguments: format!("--level {pid}"),
+        app: app.key.clone(),
+        used,
+        cached: 0,
+        swap: 0,
+        cpu: Some(0.0),
+        io: None,
+    };
+    v.processes.extend([
+        game(9_000_001, "game", 3 << 29),
+        game(9_000_002, "game", 3 << 28),
+        game(9_000_003, "tinytool", 1 << 20),
+    ]);
+    v.frame.apps.iter_mut().filter(|a| a.key == app.key).for_each(|a| a.used = 1 << 34);
+    (v, app.name)
+}
+
+/// The list as text, one string per line.
+fn text(ui: &mut Ui, v: &View) -> Vec<String> {
+    let lines = lines(&ui.draw(Some(v), None, 223, 57));
+    lines.iter().skip(27).map(|l| l.iter().collect()).collect()
+}
+
+#[test]
+fn programs_started_by_an_app_are_shown_below_it() {
+    let (mut v, app) = with_games();
+    let mut ui = ui();
+    let find = |lines: &[String], what: &str| lines.iter().position(|l| l.contains(what));
+    let list = text(&mut ui, &v);
+    let first = find(&list, "9000001").expect("the first game is missing");
+    let second = find(&list, "9000002").expect("the second game is missing");
+    assert!(first < second && list[first].contains(" game ") && list[first].contains("1.50") && list[second].contains("0.75"));
+    assert!(find(&list, &format!("● {app} ")).is_some_and(|at| at < first));
+    // Small ones only when searched for, or in the list of all processes.
+    assert_eq!(find(&list, "tinytool"), None);
+    for key in "/tinytool".chars() {
+        ui.key(Key::Char(key), Some(&v));
+    }
+    let list = text(&mut ui, &v);
+    assert!(find(&list, "9000003").is_some() && find(&list, "9000001").is_none(), "{list:#?}");
+    assert!(find(&list, &format!("● {app} ")).is_some());
+    ui.key(Key::Esc, Some(&v));
+    ui.key(Key::Tab, Some(&v));
+    assert!(find(&text(&mut ui, &v), "game --level 9000002").is_some());
+    ui.key(Key::Tab, Some(&v));
+
+    // Folded, equal programs share a line.
+    ui.key(Key::Left, Some(&v));
+    let list = text(&mut ui, &v);
+    let folded = find(&list, "game ×2").expect("not folded");
+    assert!(list[folded].contains("2.25") && find(&list, "9000001").is_none());
+    ui.key(Key::Right, Some(&v));
+    assert!(find(&text(&mut ui, &v), "9000001").is_some());
+
+    // One that ended must not keep its old values.
+    v.processes.retain(|p| p.pid != 9_000_001);
+    let list = text(&mut ui, &v);
+    let ended = list.iter().find(|l| l.contains(" ended ")).expect("the line should stay for a moment");
+    assert!(ended.contains(" game ") && !ended.contains(|c: char| c.is_ascii_digit()), "{ended}");
+}
+
+#[test]
+fn every_app_and_process_can_be_scrolled_to() {
+    let v = view();
+    for (tab, key) in [(false, Key::PageDown), (false, Key::WheelDown), (true, Key::PageDown), (true, Key::Down)] {
+        let mut ui = ui();
+        if tab {
+            ui.key(Key::Tab, Some(&v));
+        }
+        let mut seen = BTreeSet::new();
+        let mut before = Vec::new();
+        for _ in 0..5000 {
+            let now = text(&mut ui, &v);
+            // The selection has a color, so the text alone does not change with every step.
+            if key != Key::Down && now == before {
+                break;
+            }
+            seen.extend(now.iter().flat_map(|l| l.split_whitespace()).map(String::from));
+            before = now;
+            if key == Key::Down && seen.len() > 1 && before.iter().any(|l| l.contains("scroll ↑ ")) {
+                break;
+            }
+            ui.key(key, Some(&v));
+        }
+        for app in &v.frame.apps {
+            let word = app.name.split_whitespace().next().unwrap().chars().take(12).collect::<String>();
+            assert!(seen.iter().any(|w| w.starts_with(&word)), "{key:?}: {} was never shown", app.name);
+        }
+        let missing: Vec<_> = v.processes.iter().filter(|p| tab && !seen.contains(&p.pid.to_string())).collect();
+        assert!(missing.is_empty(), "{key:?}: {} of {} processes were never shown", missing.len(), v.processes.len());
+    }
 }

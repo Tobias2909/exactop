@@ -49,6 +49,20 @@ pub fn value(text: &str, key: &str) -> Option<u64> {
     pairs(text).find(|(k, _)| *k == key).map(|(_, v)| v)
 }
 
+/// Several values in the order they stand in the text, which is read only once.
+pub fn values<const N: usize>(text: &str, keys: [&str; N]) -> [Option<u64>; N] {
+    let mut found = [None; N];
+    let mut at = 0;
+    for line in text.lines() {
+        let Some(rest) = keys.get(at).and_then(|key| line.strip_prefix(key)) else { continue };
+        if let Some(number) = rest.strip_prefix(':').and_then(|r| r.split_whitespace().next()) {
+            found[at] = number.parse().ok().map(|v: u64| if rest.ends_with(" kB") { v * 1024 } else { v });
+            at += 1;
+        }
+    }
+    found
+}
+
 /// Major and minor number of a block device.
 pub type Dev = (u32, u32);
 
