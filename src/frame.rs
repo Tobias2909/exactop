@@ -1,11 +1,11 @@
 //! What is shown: two samples turned into numbers that add up.
 use crate::Timed;
 use crate::apps::Kind;
-use crate::cgroup;
+use crate::cgroup::{Group, GroupMem};
 use crate::gpu::Gpu;
 use crate::mem::{self, Memory};
 use crate::parse::{Bytes, Dev};
-use crate::sample::Sample;
+use crate::sample::{AppName, Sample};
 use crate::sensors::{Fan, Temperature};
 use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
@@ -50,6 +50,14 @@ pub struct App {
 impl App {
     pub fn traffic(&self) -> Option<Rate> {
         self.io.as_ref().map(|io| io.values().fold(Rate::default(), |a, b| a.plus(*b)))
+    }
+
+    fn add_traffic(&mut self, more: &BTreeMap<Dev, Rate>) {
+        let sum = self.io.get_or_insert_default();
+        for (dev, rate) in more {
+            let total = sum.entry(*dev).or_default();
+            *total = total.plus(*rate);
+        }
     }
 }
 
@@ -126,6 +134,49 @@ pub struct Frame {
 }
 
 /// `before` is `None` for something that did not exist yet, which started at zero.
+/// The place of an app in the list, which gets it if it is new.
+fn place<'a>(apps: &mut Vec<App>, index: &mut HashMap<&'a str, usize>, name: &'a AppName) -> usize {
+    *index.entry(&name.key).or_insert_with(|| {
+        apps.push(App {
+            key: name.key.clone(),
+            name: name.name.clone(),
+            kind: name.kind,
+            used: 0,
+            cached: 0,
+            swap: None,
+            cpu: 0.0,
+            io: None,
+            vram: 0,
+            gpu: 0.0,
+            pids: Vec::new(),
+        });
+        apps.len() - 1
+    })
+}
+
+fn slice_name(path: &str) -> &str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.strip_suffix(".slice").map_or(name, |n| n.strip_prefix("app-").unwrap_or(n))
+}
+
+/// Some services get a slice of their own, and the kernel counts disk traffic only for that.
+/// With a single app in it, now and before, the traffic is known to be from this app. The
+/// two slices full of services do not count, there others come and go all the time.
+fn only_app<'a>(before: &Sample, now: &'a Sample, group: usize) -> Option<&'a AppName> {
+    fn all(sample: &Sample, group: usize) -> Vec<&AppName> {
+        let below = sample.groups[group].children.iter();
+        below.flat_map(|c| sample.apps[*c].iter().chain(all(sample, *c))).collect()
+    }
+    let Group { path, id, .. } = &now.groups[group];
+    if path == "/system.slice" || path.ends_with("/session.slice") {
+        return None;
+    }
+    let names = all(now, group);
+    let old = before.groups.iter().position(|g| g.id == *id).map_or(Vec::new(), |i| all(before, i));
+    let first = *names.first()?;
+    names.iter().chain(&old).all(|n| n.key == first.key).then_some(first)
+}
+
 fn per_second(now: Timed<u64>, before: Option<Timed<u64>>, last_look: Instant) -> f64 {
     let (value, at) = before.map_or((0, last_look), |b| (b.value, b.at));
     let seconds = now.at.saturating_duration_since(at).as_secs_f64();
@@ -176,8 +227,8 @@ impl Frame {
             // below away belongs to this group, or to apps in it that have ended.
             let below = |f: &dyn Fn(usize) -> f64| group.children.iter().map(|c| f(*c)).sum::<f64>();
             let own_cpu = (cpu[i].unwrap_or(0.0) - below(&|c| cpu[c].unwrap_or(0.0))).max(0.0);
-            let own = |f: &dyn Fn(&cgroup::GroupMem) -> u64| {
-                let sum = |g: &cgroup::Group| g.mem.as_ref().map_or(0, f);
+            let own = |f: &dyn Fn(&GroupMem) -> u64| {
+                let sum = |g: &Group| g.mem.as_ref().map_or(0, f);
                 sum(group).saturating_sub(group.children.iter().map(|c| sum(&now.groups[*c])).sum())
             };
             let cached = own(&|m| m.cached);
@@ -205,31 +256,22 @@ impl Frame {
                 closed_cached += cached;
                 frame.cpu.by_closed += own_cpu;
                 let split = group.children.iter().all(|c| io[*c].is_some());
+                if let (false, Some(own_io), Some(name)) = (split, &own_io, only_app(before, now, i)) {
+                    let at = place(&mut frame.apps, &mut index, name);
+                    frame.apps[at].add_traffic(own_io);
+                    causes.extend(own_io.iter().map(|(dev, rate)| (Cause::App(at), *dev, *rate)));
+                    continue;
+                }
                 let cause = match (split, group.path.as_str()) {
                     (true, _) => Cause::Closed,
                     (false, "/system.slice") => Cause::Together("system services".into()),
                     (false, path) if path.ends_with("/session.slice") => Cause::Together("desktop session".into()),
-                    (false, path) => Cause::Together(path.rsplit('/').next().unwrap_or(path).into()),
+                    (false, path) => Cause::Together(slice_name(path).into()),
                 };
                 causes.extend(own_io.into_iter().flatten().map(|(dev, rate)| (cause.clone(), dev, rate)));
                 continue;
             };
-            let at = *index.entry(&name.key).or_insert_with(|| {
-                frame.apps.push(App {
-                    key: name.key.clone(),
-                    name: name.name.clone(),
-                    kind: name.kind,
-                    used: 0,
-                    cached: 0,
-                    swap: None,
-                    cpu: 0.0,
-                    io: None,
-                    vram: 0,
-                    gpu: 0.0,
-                    pids: Vec::new(),
-                });
-                frame.apps.len() - 1
-            });
+            let at = place(&mut frame.apps, &mut index, name);
             let app = &mut frame.apps[at];
             app.used += used;
             app.cached += cached;
@@ -239,12 +281,8 @@ impl Frame {
             app.cpu += own_cpu;
             app.pids.extend(&group.pids);
             if let Some(own_io) = own_io {
-                let sum = app.io.get_or_insert_default();
-                for (dev, rate) in own_io {
-                    let total = sum.entry(dev).or_default();
-                    *total = total.plus(rate);
-                    causes.push((Cause::App(at), dev, rate));
-                }
+                app.add_traffic(&own_io);
+                causes.extend(own_io.into_iter().map(|(dev, rate)| (Cause::App(at), dev, rate)));
             }
         }
         frame.read_gpus(now);

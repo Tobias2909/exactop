@@ -136,6 +136,31 @@ fn services_without_own_disk_counters_are_never_idle() {
 }
 
 #[test]
+fn traffic_of_a_slice_belongs_to_the_only_app_in_it() {
+    let rows = |written: u64, second: bool| {
+        let mut rows = vec![
+            row("", 1, None, false, 0, (0, 0), Some(written)),
+            row("/app-x.slice", 2, Some(0), false, 0, (0, 0), Some(written)),
+            row("/app-x.slice/x@1.service", 3, Some(1), true, 0, (0, 0), None),
+        ];
+        if second {
+            rows.push(row("/app-x.slice/y.service", 4, Some(1), true, 0, (0, 0), None));
+        }
+        rows
+    };
+    let all = Rate { read: 0.0, write: 80e6 };
+    let f = frame(&rows(0, false), &rows(80, false), (0, 80));
+    assert_eq!((f.apps.len(), f.apps[0].traffic()), (1, Some(all)));
+    assert_eq!(f.disks[0].causes, vec![(Cause::App(0), all)]);
+    // With two apps, or a second one until just now, nobody knows whose it is.
+    for (before, now) in [(true, true), (true, false), (false, true)] {
+        let f = frame(&rows(0, before), &rows(80, now), (0, 80));
+        assert!(f.apps.iter().all(|a| a.traffic().is_none()));
+        assert_eq!(f.disks[0].causes, vec![(Cause::Together("x".into()), all)]);
+    }
+}
+
+#[test]
 fn a_system_without_any_of_the_files_shows_nothing_instead_of_failing() {
     let nowhere = Paths { proc: "/nonexistent".into(), sys: "/nonexistent".into() };
     let mut sampler = Sampler::new(nowhere);
