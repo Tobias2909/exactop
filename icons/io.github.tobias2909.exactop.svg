@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a4150"/>
+      <stop offset="1" stop-color="#23272f"/>
+    </linearGradient>
+    <clipPath id="bar"><rect x="25" y="28" width="78" height="24" rx="6"/></clipPath>
+  </defs>
+  <rect x="10" y="10" width="108" height="108" rx="24" fill="url(#tile)"/>
+  <!-- The memory bar, split into what uses it -->
+  <g clip-path="url(#bar)">
+    <rect x="25" y="28" width="31.5" height="24" fill="#3daee9"/>
+    <rect x="59" y="28" width="19.5" height="24" fill="#a06ff0"/>
+    <rect x="81" y="28" width="11.5" height="24" fill="#f67400"/>
+    <rect x="95" y="28" width="8" height="24" fill="#27ae60"/>
+  </g>
+  <!-- The list of apps in the same colors -->
+  <g fill="#15181e">
+    <rect x="44" y="63" width="58" height="8" rx="4"/>
+    <rect x="44" y="79" width="58" height="8" rx="4"/>
+    <rect x="44" y="95" width="58" height="8" rx="4"/>
+  </g>
+  <g fill="#3daee9"><circle cx="31" cy="67" r="5.6"/><rect x="44" y="63" width="52" height="8" rx="4"/></g>
+  <g fill="#a06ff0"><circle cx="31" cy="83" r="5.6"/><rect x="44" y="79" width="34" height="8" rx="4"/></g>
+  <g fill="#f67400"><circle cx="31" cy="99" r="5.6"/><rect x="44" y="95" width="20" height="8" rx="4"/></g>
+</svg>

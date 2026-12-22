@@ -1,4 +1,4 @@
-# exactop
+<h1><img src="icons/io.github.tobias2909.exactop.svg" width="40" height="40" align="absmiddle" alt=""> exactop</h1>
 
 A hardware monitor for the Linux terminal whose numbers add up. It shows what
 your computer is doing right now and which program is behind it, on one screen.
