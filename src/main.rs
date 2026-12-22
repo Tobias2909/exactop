@@ -5,7 +5,7 @@ use exactop::history::History;
 use exactop::term::Terminal;
 use exactop::ui::{Action, Ui, View};
 use exactop::{Paths, print};
-use std::io::{Write, stdout};
+use std::io::{ErrorKind, Write, stdout};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -24,34 +24,31 @@ fn main() -> ExitCode {
     match words[..] {
         [] => {}
         ["--theme", name] => theme = Some(name),
-        ["--themes"] => {
-            println!("{}", Ui::new(Config::load(), None).theme_names().join("\n"));
-            return ExitCode::SUCCESS;
-        }
-        ["--print"] => {
-            print::once(Paths::default());
-            return ExitCode::SUCCESS;
-        }
-        ["--version" | "-V"] => {
-            println!("exactop {}", env!("CARGO_PKG_VERSION"));
-            return ExitCode::SUCCESS;
-        }
-        ["--help" | "-h"] => {
-            println!("{USAGE}");
-            return ExitCode::SUCCESS;
-        }
+        ["--themes"] => return printed(writeln!(stdout(), "{}", Ui::new(Config::load(), None).theme_names().join("\n"))),
+        ["--print"] => return printed(print::once(Paths::default(), &mut stdout().lock())),
+        ["--version" | "-V"] => return printed(writeln!(stdout(), "exactop {}", env!("CARGO_PKG_VERSION"))),
+        ["--help" | "-h"] => return printed(writeln!(stdout(), "{USAGE}")),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
         }
     }
-    match run(theme) {
+    ended(run(theme))
+}
+
+fn ended(result: std::io::Result<()>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("exactop: {e}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// A reader that has seen enough is no error, such as in `exactop --print | head`.
+fn printed(result: std::io::Result<()>) -> ExitCode {
+    ended(result.or_else(|e| if e.kind() == ErrorKind::BrokenPipe { Ok(()) } else { Err(e) }))
 }
 
 fn run(theme: Option<&str>) -> std::io::Result<()> {
