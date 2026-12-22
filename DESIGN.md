@@ -16,6 +16,7 @@ exactop is a lightweight monitor. It only reads: it never loads kernel modules, 
 - A key shows every process, also grouped below its app. Another one folds equal programs into one line, for one app or for all.
 - Lines appear, leave and change places only every 5 s, their numbers are always current. A program that ended meanwhile says so and shows no old values.
 - A click marks one thing, whatever it is: a line, a drive, a fan, a core, a number, a whole panel by its title. Nothing else changes, it is for showing someone what is meant. Clicking again or Esc unmarks it. Buttons and column titles do what they say, two quick clicks open an app.
+- Two quick clicks on the title of the lower panel, or `f`, give it the whole page. The panels on top come back the same way or with Esc.
 - What closed programs left behind has a line of its own. It is mostly cache, such as a model file that was loaded before.
 - Every app has two memory numbers, with the usual names: **used** (memory the app itself occupies) and **cached** (file contents the kernel keeps in RAM for it and can drop). A memory-mapped model file is cached. zram is shown separately, because the compressed swap also takes RAM.
 - Honesty: estimates carry a `~`, missing or outdated values show `—`, the sums are checked on every refresh and the result is shown. Tests create a known load (memory, video memory, busy cores, short programs, disk reads and writes) and compare.
@@ -27,7 +28,7 @@ exactop is a lightweight monitor. It only reads: it never loads kernel modules, 
 - The first version runs without root. Every total is correct without it.
 - CPU panel: load of both threads of every core, clock per core, chip temperature and package power. Count cores and threads separately.
 - Fans, sensors and disks can be renamed in `~/.config/exactop/config`, for example `name.nct6687/fan1 = Front top`.
-- Every color comes from a theme (`themes/*.theme`). Built in: Neon (the default), Sunset Drive, Ocean, Gruvbox, Classic Color (neutral gray, every kind of hardware has its own color, also in the list) and Paper (black on white with a high contrast: text at least 7:1, everything else that matters at least 4.5:1). `t` switches and remembers the choice, own files go to `~/.config/exactop/themes/`. No color is written into the drawing code. A test checks the contrast of every theme.
+- Every color comes from a theme (`themes/*.theme`). Built in: Neon (the default), Sunset Drive, Ocean, Forest, Classic Color (neutral gray, every kind of hardware has its own color, also in the list) and Paper (black on white with a high contrast: text at least 7:1, everything else that matters at least 4.5:1). `t` switches and remembers the choice, own files go to `~/.config/exactop/themes/`. No color is written into the drawing code. A test checks the contrast of every theme.
 - Opening an app replaces the list with its processes and larger graphs, the panels on top stay. Esc goes back.
 - License: MIT.
 - First version: RAM, swap/zram, CPU, NVIDIA GPU and VRAM, disks (read, write, busy, and which app causes it), temperatures. Later: network, AMD/Intel.

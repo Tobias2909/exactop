@@ -57,15 +57,27 @@ pub struct Ui {
     list: List,
     /// What was clicked outside of the list. Only one thing is marked at a time.
     mark: Option<String>,
-    last_click: Option<(String, Instant)>,
+    last_click: Option<LastClick>,
     spots: Vec<Spot>,
+    /// Whether the lower panel has the whole page.
+    whole: bool,
     /// Whether an app was opened from the list of all processes.
     from_all: bool,
     colors: HashMap<String, usize>,
     colored: Option<Instant>,
 }
 
-/// Two clicks within this time open an app.
+/// The titles the panel in the lower half can have.
+const LOWER: [&str; 4] = ["Apps", "All processes", "Processes", "Disks and who uses them"];
+
+struct LastClick {
+    name: String,
+    at: Instant,
+    /// The line of the list that was selected before.
+    selected: Option<String>,
+}
+
+/// Two clicks within this time open an app or enlarge a panel.
 const DOUBLE: Duration = Duration::from_millis(400);
 
 const SMALLEST: (i32, i32) = (110, 32);
@@ -122,6 +134,7 @@ impl Ui {
             mark: None,
             last_click: None,
             spots: Vec::new(),
+            whole: false,
             from_all: false,
             colors: HashMap::new(),
             colored: None,
@@ -169,13 +182,21 @@ impl Ui {
             Some(Click::Scroll(line)) => self.list.scroll_to(line),
             Some(Click::Mark(name)) => {
                 let line = name.strip_prefix(&table::line_name("")).map(String::from);
-                if last.is_some_and(|(n, at)| n == name && at.elapsed() < DOUBLE)
-                    && let (Some(key), Mode::Apps | Mode::Processes) = (&line, &self.mode)
-                {
-                    self.go(Mode::App(list::app_of(key).to_string()));
-                    return Action::Nothing;
+                if let Some(last) = last.filter(|l| l.name == name && l.at.elapsed() < DOUBLE) {
+                    if let (Some(key), Mode::Apps | Mode::Processes) = (&line, &self.mode) {
+                        self.go(Mode::App(list::app_of(key).to_string()));
+                        return Action::Nothing;
+                    }
+                    if name.strip_prefix("panel ").is_some_and(|title| LOWER.contains(&title)) {
+                        // The first click was not meant to mark anything.
+                        self.mark = None;
+                        self.list.select(last.selected);
+                        self.enlarge(!self.whole);
+                        return Action::Nothing;
+                    }
                 }
-                self.last_click = Some((name.clone(), Instant::now()));
+                let selected = self.list.selected.clone();
+                self.last_click = Some(LastClick { name: name.clone(), at: Instant::now(), selected });
                 let again = self.marked().as_ref() == Some(&name);
                 self.unmark();
                 match line {
@@ -187,6 +208,11 @@ impl Ui {
             None => self.unmark(),
         }
         Action::Nothing
+    }
+
+    fn enlarge(&mut self, whole: bool) {
+        self.whole = whole;
+        self.list.keep_in_sight();
     }
 
     /// The name of what is marked, in the list or elsewhere.
@@ -242,6 +268,7 @@ impl Ui {
                 }
                 self.list.sort_again();
             }
+            Key::Char('f') => self.enlarge(!self.whole),
             Key::Char('t') => {
                 self.theme = (self.theme + 1) % self.themes.len();
                 if let Err(e) = self.config.save_theme(&self.themes[self.theme].name) {
@@ -252,6 +279,7 @@ impl Ui {
             Key::Click(x, y) => return self.click(x, y, view),
             Key::Esc if !self.list.filter.is_empty() => self.list.search(String::clear),
             Key::Esc if self.marked().is_some() => self.unmark(),
+            Key::Esc if self.whole && self.mode == Mode::Apps => self.enlarge(false),
             Key::Esc => self.go(if self.from_all && self.mode != Mode::Processes { Mode::Processes } else { Mode::Apps }),
             _ if self.mode != Mode::Disks => {
                 self.list.key(key);
@@ -319,21 +347,7 @@ impl Ui {
         let x = Context { t: &t, v, config: &config, colors: &colors };
         self.header(&mut c, &x, frozen);
 
-        let (first, second) = if h >= 50 { (14, 12) } else { (11, 9) };
-        let half = (w - 1) / 2;
-        panels::memory(&mut c, &x, 0, 1, half, first);
-        panels::cpu(&mut c, &x, half + 1, 1, w - half - 1, first);
-        let y = 1 + first;
-        let gpu = if v.frame.gpus.is_empty() { 0 } else { (w * 66 / 223).max(32) };
-        let temps = if w >= 180 { 57 } else { 30 };
-        let at = if gpu > 0 { gpu + 1 } else { 0 };
-        if gpu > 0 {
-            panels::gpu(&mut c, &x, 0, y, gpu, second);
-        }
-        panels::sensors(&mut c, &x, at, y, temps, second);
-        panels::disks(&mut c, &x, at + temps + 1, y, w - at - temps - 1, second);
-
-        let y = y + second;
+        let y = if self.whole { 1 } else { top_panels(&mut c, &x) };
         let area = (0, y, w, h - 1 - y);
         match self.mode.clone() {
             Mode::Apps => self.apps(&mut c, &x, area, frozen.is_some(), false),
@@ -410,7 +424,7 @@ impl Ui {
         let back = match self.mode {
             _ if marked => Some(("Esc", "clear")),
             Mode::App(_) | Mode::Disks | Mode::Processes => Some(("Esc", "back")),
-            Mode::Apps => None,
+            Mode::Apps => self.whole.then_some(("Esc", "back")),
         };
         let open = matches!(self.mode, Mode::Apps | Mode::Processes).then_some(("Enter", "open app"));
         let keys = [
@@ -422,6 +436,7 @@ impl Ui {
             (self.mode != Mode::Disks).then_some(("/", "search")),
             (self.mode != Mode::Disks).then_some(("s", "sort")),
             Some(("d", if self.mode == Mode::Disks { "apps" } else { "disks" })),
+            Some(("f", if self.whole { "show panels" } else { "whole page" })),
             Some(("t", theme.as_str())),
             Some(("?", "help")),
             Some(("q", "quit")),
@@ -429,7 +444,7 @@ impl Ui {
         let mut keys: Vec<(&str, &str)> = keys.into_iter().flatten().collect();
         let long = |keys: &[(&str, &str)], gap: i32| keys.iter().map(|(k, t)| width(k) + width(t) + 3 + gap).sum::<i32>();
         // The help lists all of them, so the less common ones may go.
-        for less in ["← →", "s", "d", "/"] {
+        for less in ["← →", "f", "s", "d", "/"] {
             if long(&keys, 1) > c.w - 2 {
                 keys.retain(|(key, _)| *key != less);
             }
@@ -655,6 +670,25 @@ impl Ui {
     }
 }
 
+/// Everything but the list. Returns the line below.
+fn top_panels(c: &mut Canvas, x: &Context) -> i32 {
+    let (w, h) = (c.w, c.h);
+    let (first, second) = if h >= 50 { (14, 12) } else { (11, 9) };
+    let half = (w - 1) / 2;
+    panels::memory(c, x, 0, 1, half, first);
+    panels::cpu(c, x, half + 1, 1, w - half - 1, first);
+    let y = 1 + first;
+    let gpu = if x.v.frame.gpus.is_empty() { 0 } else { (w * 66 / 223).max(32) };
+    let temps = if w >= 180 { 57 } else { 30 };
+    let at = if gpu > 0 { gpu + 1 } else { 0 };
+    if gpu > 0 {
+        panels::gpu(c, x, 0, y, gpu, second);
+    }
+    panels::sensors(c, x, at, y, temps, second);
+    panels::disks(c, x, at + temps + 1, y, w - at - temps - 1, second);
+    y + second
+}
+
 /// From where on a program gets a line of its own below its app: bytes, percent, bytes per second.
 const LARGE: [(usize, f64); 6] = [(USED, 2.5e8), (CPU, 1.0), (GPU, 5.0), (VRAM, 2.5e8), (READ, 5e6), (WRITE, 5e6)];
 
@@ -700,9 +734,9 @@ fn help(c: &mut Canvas, t: &Theme) {
         ("system services", "The kernel counts their disk traffic only together."),
         ("", ""),
         ("Space", "Freeze the whole screen. Recording goes on in the background."),
-        ("mouse", "Click anything to mark it, again to unmark it. Two quick clicks open an app."),
-        ("", "Buttons and column titles can be clicked too."),
-        ("↑ ↓ Enter", "Select a line and open its app. Lines stay in order while one is selected."),
+        ("mouse", "Click anything to mark or unmark it. Buttons and column titles work too."),
+        ("↑ ↓ Enter", "Select a line, which keeps the order, and open its app. Or click it twice."),
+        ("f", "The lower panel over the whole page. Or click its title twice."),
         ("Page ↑ ↓, wheel", "Scroll. Hold Shift to select text with the mouse."),
         ("← →", "One line for equal programs, or one each. For the selected app or for all."),
         ("Tab", "Every single process below its app, instead of only the large programs."),

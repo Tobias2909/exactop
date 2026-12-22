@@ -90,7 +90,7 @@ const BUILT_IN: [&str; 6] = [
     include_str!("../themes/neon.theme"),
     include_str!("../themes/sunset-drive.theme"),
     include_str!("../themes/ocean.theme"),
-    include_str!("../themes/gruvbox.theme"),
+    include_str!("../themes/forest.theme"),
     include_str!("../themes/classic-color.theme"),
     include_str!("../themes/paper.theme"),
 ];

@@ -94,6 +94,9 @@ fn every_column_on_the_screen_adds_up() {
     check_sums(&ui.draw(Some(&v), None, 223, 57), " Apps ");
     ui.key(Key::Tab, Some(&v));
     check_sums(&ui.draw(Some(&v), None, 223, 57), " All processes ");
+    ui.key(Key::Char('f'), Some(&v));
+    check_sums(&ui.draw(Some(&v), None, 223, 57), " All processes ");
+    ui.key(Key::Char('f'), Some(&v));
     for _ in 0..3 {
         ui.key(Key::PageDown, Some(&v));
         check_sums(&ui.draw(Some(&v), None, 223, 57), " All processes ");
@@ -112,6 +115,7 @@ fn every_size_theme_and_view_can_be_drawn() {
         Key::Left,
         Key::End,
         Key::WheelUp,
+        Key::Char('f'),
         Key::Char('d'),
         Key::Char('d'),
         Key::Enter,
@@ -270,7 +274,7 @@ fn place(c: &Canvas, what: &str, from: usize) -> (i32, i32) {
 #[test]
 fn everything_on_the_screen_can_be_clicked() {
     let v = view();
-    for keys in [&[][..], &[Key::Tab], &[Key::Enter], &[Key::Char('d')], &[Key::Char('/')]] {
+    for keys in [&[][..], &[Key::Tab], &[Key::Enter], &[Key::Char('d')], &[Key::Char('/')], &[Key::Char('f')]] {
         for (w, h) in [(223, 57), (112, 33)] {
             let mut ui = ui();
             ui.draw(Some(&v), None, w, h);
@@ -350,4 +354,39 @@ fn buttons_and_titles_can_be_clicked() {
     assert!(!has(&press("Unmark, or go back").1, " Help "));
     assert_eq!(press(" Space ").0, Action::Freeze);
     assert_eq!(press(" q ").0, Action::Quit);
+}
+
+#[test]
+fn two_clicks_on_the_title_give_the_list_the_whole_page() {
+    let v = view();
+    let mut ui = ui();
+    let has = |c: &Canvas, what: &str| lines(c).iter().any(|l| l.iter().collect::<String>().contains(what));
+    for (key, title) in
+        [(Key::Down, " Apps "), (Key::Tab, " All processes "), (Key::Enter, " Processes "), (Key::Char('d'), " Disks and who ")]
+    {
+        ui.key(key, Some(&v));
+        let before = ui.draw(Some(&v), None, 223, 57);
+        let twice = |ui: &mut Ui| {
+            let (x, y) = place(&ui.draw(Some(&v), None, 223, 57), title, 0);
+            for _ in 0..2 {
+                ui.key(Key::Click(x + 2, y), Some(&v));
+                ui.draw(Some(&v), None, 223, 57);
+            }
+            ui.draw(Some(&v), None, 223, 57)
+        };
+        let whole = twice(&mut ui);
+        assert!(!has(&whole, " Memory ") && has(&whole, title), "{title}");
+        let after = twice(&mut ui);
+        assert!((0..57).all(|y| after.row(y) == before.row(y)), "{title}: something else has changed");
+    }
+    // Esc goes back one step at a time: the selection, then the size.
+    let mut ui = self::ui();
+    for key in [Key::Char('f'), Key::Down] {
+        ui.key(key, Some(&v));
+        ui.draw(Some(&v), None, 223, 57);
+    }
+    ui.key(Key::Esc, Some(&v));
+    assert!(!has(&ui.draw(Some(&v), None, 223, 57), " Memory "));
+    ui.key(Key::Esc, Some(&v));
+    assert!(has(&ui.draw(Some(&v), None, 223, 57), " Memory "));
 }

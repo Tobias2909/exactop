@@ -77,6 +77,11 @@ impl List {
         self.follow = false;
     }
 
+    /// After the size of the list has changed the selected line has to be found again.
+    pub fn keep_in_sight(&mut self) {
+        self.follow = self.selected.is_some();
+    }
+
     pub fn scroll_to(&mut self, line: usize) {
         self.scroll = line;
         self.follow = false;
