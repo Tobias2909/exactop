@@ -301,16 +301,8 @@ fn a_click_marks_one_thing_until_the_next_click() {
     let changed = |c: &Canvas| -> BTreeSet<i32> { (0..57).filter(|y| c.row(*y) != plain.row(*y)).collect() };
     let disk = place(&plain, " busy ", 0).1 + 1;
     let total = place(&plain, " Total ", 0).1;
-    // A core, a temperature, a fan, a disk, the first app, the kernel and the total.
-    let things = [
-        (170, place(&plain, "Core ", 0).1 + 2),
-        (75, disk + 1),
-        (100, disk + 1),
-        (130, disk + 1),
-        (10, 29),
-        (6, total - 3),
-        (6, total),
-    ];
+    // A core, a temperature, a fan, a disk and the total.
+    let things = [(170, place(&plain, "Core ", 0).1 + 2), (75, disk + 1), (100, disk + 1), (130, disk + 1), (6, total)];
     for (x, y) in things {
         ui.key(Key::Click(x, y), Some(&v));
         let c = ui.draw(Some(&v), None, 223, 57);
@@ -332,6 +324,43 @@ fn a_click_marks_one_thing_until_the_next_click() {
     ui.draw(Some(&v), None, 223, 57);
     ui.key(Key::Click(10, 29), Some(&v));
     place(&ui.draw(Some(&v), None, 223, 57), "shared, kernel, ended", 30);
+}
+
+#[test]
+fn an_app_is_marked_everywhere() {
+    let v = view();
+    let start = |first: &[Key]| {
+        let mut ui = ui();
+        let plain = ui.draw(Some(&v), None, 223, 57);
+        first.iter().for_each(|key| _ = ui.key(*key, Some(&v)));
+        let c = ui.draw(Some(&v), None, 223, 57);
+        (ui, plain, c)
+    };
+    let changed = |a: &Canvas, b: &Canvas| -> Vec<i32> { (0..57).filter(|y| a.row(*y) != b.row(*y)).collect() };
+    let text = |c: &Canvas, y: i32| c.row(y).iter().map(|c| c.ch).collect::<String>();
+    // The app with the most RAM is the first line, the first part of the bar and the first name.
+    let (_, plain, in_list) = start(&[Key::Click(10, 29)]);
+    let rows = changed(&plain, &in_list);
+    for y in [7, 8, 9, 11, 29] {
+        assert!(rows.contains(&y), "nothing is marked in line {y}: {}", text(&plain, y));
+    }
+    for (x, y) in [(3, 8), (5, 11)] {
+        let (_, _, in_block) = start(&[Key::Click(x, y)]);
+        assert_eq!(changed(&in_list, &in_block), [0; 0], "a click at {x},{y} marks something else");
+    }
+    // An app without a color of its own is taken out of the others.
+    let name = |y: i32| {
+        let line: String = text(&plain, y).chars().skip(4).take(20).collect();
+        line.split("  ").next().unwrap().trim().to_string()
+    };
+    let names = |c: &Canvas| (11..14).map(|y| text(c, y).chars().take(110).collect::<String>()).collect::<String>();
+    let small = (30..48).find(|y| text(&plain, *y).chars().nth(2) == Some('●') && !names(&plain).contains(&name(*y)));
+    let Some(y) = small else { return };
+    println!("without a color: {}", name(y));
+    let (mut ui, plain, c) = start(&[Key::Click(10, y)]);
+    assert!(names(&c).contains(&name(y)), "{} is missing in {}", name(y), names(&c));
+    ui.key(Key::Esc, Some(&v));
+    assert_eq!(changed(&plain, &ui.draw(Some(&v), None, 223, 57)), [0; 0]);
 }
 
 #[test]

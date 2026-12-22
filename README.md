@@ -37,7 +37,9 @@ as it is, in case it helps someone else.
   with `←`, and a search by name or ID
 * An app opens with a double click and shows its processes and its last minutes
 * The list takes over the whole page with `f` or a double click on its title
-* A click marks anything on the screen, a row, a fan, a core or a single
+* A click on an app marks it everywhere at once: its line, its part of the
+  memory and video memory, and the disks it keeps busy
+* A click also marks anything else on the screen, a fan, a core or a single
   number, to show somebody else what you mean
 * Reads every second, or anything from half a second to a minute
 * Six themes, one of them made for a high contrast, and your own as a small

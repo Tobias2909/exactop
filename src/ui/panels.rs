@@ -1,6 +1,6 @@
 //! The panels above the list.
 use super::{Context, gib, rate};
-use crate::canvas::{Canvas, Click, Part, width};
+use crate::canvas::{Canvas, Click, Part, app_name, width};
 use crate::frame::{App, Cause, Core, DiskUse, Rate};
 use crate::term::Key;
 use crate::theme::{Rgb, Theme, ramp};
@@ -15,10 +15,13 @@ fn block(c: &mut Canvas, t: &Theme, (left, y, w, h): (i32, i32, i32, i32), title
 
 /// Colored apps on their own, everything else together, then the given parts.
 fn parts(x: &Context, w: i32, total: f64, apps_total: f64, value: fn(&App) -> u64, extra: Vec<Part>) -> Vec<Part> {
-    let mut own: Vec<&App> = x.v.frame.apps.iter().filter(|a| x.colors.contains_key(&a.key)).collect();
-    own.sort_by_key(|a| std::cmp::Reverse(value(a)));
+    let colored = |a: &App| x.colors.contains_key(&a.key);
+    // A marked app is taken out of the others, so that it can be seen here too.
+    let marked = |a: &App| x.marked == Some(&a.key) && value(a) > 0;
+    let mut own: Vec<&App> = x.v.frame.apps.iter().filter(|a| colored(a) || marked(a)).collect();
+    own.sort_by_key(|a| (!colored(a), std::cmp::Reverse(value(a))));
     // Too small to see: part of "other apps".
-    own.retain(|a| value(a) as f64 / total * f64::from(w) >= 0.6);
+    own.retain(|a| marked(a) || value(a) as f64 / total * f64::from(w) >= 0.6);
     let shown: f64 = own.iter().map(|a| value(a) as f64).sum();
     let mut list: Vec<Part> = own
         .iter()
@@ -28,7 +31,7 @@ fn parts(x: &Context, w: i32, total: f64, apps_total: f64, value: fn(&App) -> u6
             value: value(a) as f64,
             color: x.color(&a.key),
             label: gib(value(a) as f64),
-            app: true,
+            app: Some(a.key.clone()),
         })
         .collect();
     let count = x.v.frame.apps.iter().filter(|a| value(a) > 0).count() - own.len();
@@ -36,12 +39,12 @@ fn parts(x: &Context, w: i32, total: f64, apps_total: f64, value: fn(&App) -> u6
     others.long = if count == 1 { "1 other app".into() } else { format!("{count} other apps") };
     list.push(others);
     list.extend(extra);
-    list.retain(|p| p.value / total * f64::from(w) >= 0.3);
+    list.retain(|p| p.value / total * f64::from(w) >= 0.3 || p.app.is_some());
     list
 }
 
 fn part(name: &str, value: f64, color: Rgb) -> Part {
-    Part { name: name.into(), long: name.into(), value, color, label: gib(value), app: false }
+    Part { name: name.into(), long: name.into(), value, color, label: gib(value), app: None }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -59,7 +62,7 @@ fn legend(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, lines: i32, pa
         c.put(at, y + line, "●", p.color, false);
         let end = c.clip(at + 2, y + line, &p.long, w - width(&p.label) - 3, x.t.label, false);
         let end = c.put(end + 1, y + line, &p.label, x.t.text, true);
-        c.markable(format!("{kind} {}", p.name), (at, y + line, end - at, 1));
+        c.markable(p.mark(kind), (at, y + line, end - at, 1));
         at = end + 2;
     }
 }
@@ -156,7 +159,9 @@ pub fn cpu(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     c.clip(end, y + 1, &format!("of {} cores, {} threads", cpu.cores.len(), cpu.threads()), room, t.text, true);
     if let Some(top) = highest(x, |a| a.cpu) {
         let at = c.put(end, y + 2, "most: ", t.label, false);
-        c.clip(at, y + 2, &format!("{} {:.0}%", top.name, 100.0 * top.cpu / x.threads()), left + w - 2 - at, t.text, false);
+        let text = format!("{} {:.0}%", top.name, 100.0 * top.cpu / x.threads());
+        let last = c.clip(at, y + 2, &text, left + w - 2 - at, t.text, false);
+        c.markable(app_name(&top.key), (at, y + 2, last - at, 1));
     }
     cores(c, x, right, y + 4, side, h - 5, &cpu.cores);
 }
@@ -235,7 +240,9 @@ pub fn gpu(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
         && w >= 60
         && let Some(top) = highest(x, |a| a.gpu)
     {
-        c.clip(side, y + 4, &format!("most: ~ {}", top.name), left + w - 1 - side, t.label, false);
+        let at = c.put(side, y + 4, "most: ~ ", t.label, false);
+        let last = c.clip(at, y + 4, &top.name, left + w - 1 - at, t.label, false);
+        c.markable(app_name(&top.key), (at, y + 4, last - at, 1));
     }
     let (Some(used), Some(total)) = (g.vram_used, g.vram_total) else { return };
     let (used, total) = (used as f64, total as f64);
@@ -444,7 +451,10 @@ pub fn disks(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
             Some((first, _)) => {
                 let (color, text) = cause(x, first);
                 c.put(who, line, "●", color, false);
-                c.clip(who + 2, line, &text, room - 2, t.text, false);
+                let last = c.clip(who + 2, line, &text, room - 2, t.text, false);
+                if let Cause::App(i) = first {
+                    c.markable(app_name(&x.v.frame.apps[*i].key), (who, line, last - who, 1));
+                }
             }
             // Commands such as waking up or flushing keep a disk busy without moving data.
             None if d.busy.unwrap_or(0.0) >= 1.0 => _ = c.clip(who, line, "no data moved", room, t.label, false),
@@ -506,6 +516,9 @@ pub fn disk_details(c: &mut Canvas, x: &Context, area: (i32, i32, i32, i32)) {
             c.clip(who + 2, line, &text, room, t.text, false);
             c.right(who + room + 9, line, &rate(r.read), t.disks[0], false);
             c.right(who + room + 16, line, &rate(r.write), t.write, false);
+            if let Cause::App(i) = who_ {
+                c.markable(app_name(&x.v.frame.apps[*i].key), (who, line, room + 16, 1));
+            }
         }
     }
 }

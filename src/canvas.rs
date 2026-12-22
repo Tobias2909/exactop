@@ -69,8 +69,25 @@ pub struct Part {
     pub value: f64,
     pub color: Rgb,
     pub label: String,
-    /// Apps have bright colors and get dark text.
-    pub app: bool,
+    /// The key of an app. Apps have bright colors and get dark text.
+    pub app: Option<String>,
+}
+
+impl Part {
+    /// What a click on it marks. An app is the same thing everywhere, and so is what has a line
+    /// in the list. `kind` tells the others apart, because every bar has its own.
+    pub fn mark(&self, kind: &str) -> String {
+        match (&self.app, self.name.as_str()) {
+            (Some(key), _) => app_name(key),
+            (None, "zram" | "kernel" | "graphics driver" | "unassigned") => self.name.clone(),
+            (None, name) => format!("{kind} {name}"),
+        }
+    }
+}
+
+/// The name everything that belongs to an app is marked with.
+pub fn app_name(key: &str) -> String {
+    format!("app {key}")
 }
 
 /// Program names are foreign text. Control characters could take over the terminal, and
@@ -121,7 +138,7 @@ fn mark(t: &Theme, cell: &mut Cell, look: Look) {
             }
         }
         Look::Bright => {
-            cell.bg = cell.bg.mix(if t.is_light() { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) }, 0.4);
+            cell.bg = cell.bg.mix(if t.is_light() { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) }, 0.6);
             if cell.ch != '▕' {
                 (cell.fg, cell.bold) = (t.on(cell.bg, t.text), true);
             }
@@ -386,7 +403,7 @@ impl Canvas {
                 continue;
             }
             let area = (x + from, y, len, h);
-            self.spots.push(Spot { area, click: Click::Mark(format!("{kind} {}", part.name)), look: Look::Bright });
+            self.spots.push(Spot { area, click: Click::Mark(part.mark(kind)), look: Look::Bright });
             // Away from the color of the text, which has to stay readable.
             let to_edge = if t.is_light() { part.color.mix(t.text, 0.3) } else { part.color.mix(t.background, 0.45) };
             for j in 0..h {
@@ -394,7 +411,7 @@ impl Canvas {
                 self.fill(x + from, y + j, len, 1, part.color.mix(to_edge, shade));
                 self.dot(x + to - 1, y + j, '▕', t.background, None);
             }
-            let ink = t.on(part.color, if part.app { t.ink } else { t.text });
+            let ink = t.on(part.color, if part.app.is_some() { t.ink } else { t.text });
             if len >= width(&part.name) + 2 {
                 self.put(x + from + 1, y, &part.name, ink, true);
             } else if len >= 6 {
@@ -511,7 +528,7 @@ mod tests {
         let t = theme();
         let mut c = Canvas::new(100, 1, &t);
         let part =
-            |value| Part { name: String::new(), long: String::new(), value, color: t.other, label: String::new(), app: false };
+            |value| Part { name: String::new(), long: String::new(), value, color: t.other, label: String::new(), app: None };
         c.stack(&t, 0, 0, 100, 1, &[part(12.4), part(12.4), part(25.2)], 100.0, "");
         assert_eq!(c.row(0).iter().filter(|c| c.bg != t.track).count(), 50);
     }

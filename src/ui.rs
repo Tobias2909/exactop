@@ -3,7 +3,7 @@ mod list;
 mod panels;
 mod table;
 
-use crate::canvas::{Canvas, Click, Spot, clicked, width};
+use crate::canvas::{Canvas, Click, Spot, app_name, clicked, width};
 use crate::collect::{Places, ProcessUse, Update};
 use crate::config::{BLOCKS, Config, NETWORK};
 use crate::frame::{App, Cause, Frame, Rate};
@@ -11,7 +11,7 @@ use crate::history::{AppPoint, History};
 use crate::term::Key;
 use crate::theme::{Rgb, Theme, ramp};
 use list::{CALM, Group, List};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 use table::{Around, CACHED, COLUMNS, CPU, GPU, READ, Row, SWAP, USED, VRAM, WRITE};
 
@@ -104,6 +104,8 @@ struct Context<'a> {
     v: &'a View,
     config: &'a Config,
     colors: &'a HashMap<String, usize>,
+    /// The app that is marked, or opened.
+    marked: Option<&'a String>,
 }
 
 impl Context<'_> {
@@ -189,6 +191,11 @@ impl Ui {
             }
             Some(Click::Scroll(line)) => self.list.scroll_to(line),
             Some(Click::Mark(name)) => {
+                // An app is the same thing wherever it is clicked, so its line gets selected.
+                let listed = |key: &&str| matches!(self.mode, Mode::Apps | Mode::Processes) && self.list.has(key);
+                let elsewhere = name.strip_prefix(&app_name("")).filter(listed).map(table::line_name);
+                let outside = elsewhere.is_some();
+                let name = elsewhere.unwrap_or(name);
                 let line = name.strip_prefix(&table::line_name("")).map(String::from);
                 if let Some(last) = last.filter(|l| l.name == name && l.at.elapsed() < DOUBLE) {
                     if let (Some(key), Mode::Apps | Mode::Processes) = (&line, &self.mode) {
@@ -209,7 +216,12 @@ impl Ui {
                 self.unmark();
                 match line {
                     _ if again => {}
-                    Some(key) => self.list.select(Some(key)),
+                    Some(key) => {
+                        self.list.select(Some(key));
+                        if outside {
+                            self.list.keep_in_sight();
+                        }
+                    }
                     None => self.mark = Some(name),
                 }
             }
@@ -226,6 +238,16 @@ impl Ui {
     /// The name of what is marked, in the list or elsewhere.
     fn marked(&self) -> Option<String> {
         self.mark.clone().or(self.list.selected.as_deref().map(table::line_name))
+    }
+
+    /// The app whose parts are marked in all blocks.
+    fn marked_app(&self) -> Option<String> {
+        match (&self.mark, &self.mode) {
+            (Some(name), _) => name.strip_prefix(&app_name("")).map(String::from),
+            (None, Mode::App(key)) => Some(key.clone()),
+            (None, Mode::Apps | Mode::Processes) => self.list.selected.as_deref().map(|key| list::app_of(key).to_string()),
+            (None, Mode::Disks) => None,
+        }
     }
 
     fn unmark(&mut self) {
@@ -361,7 +383,8 @@ impl Ui {
         }
         let colors = self.colors.clone();
         let config = self.config.clone();
-        let x = Context { t: &t, v, config: &config, colors: &colors };
+        let marked = self.marked_app();
+        let x = Context { t: &t, v, config: &config, colors: &colors, marked: marked.as_ref() };
         self.header(&mut c, &x, frozen);
 
         let (y, missing) = if self.whole { (1, None) } else { top_panels(&mut c, &x) };
@@ -374,7 +397,7 @@ impl Ui {
         }
         self.footer(&mut c, &t, frozen.is_some(), missing);
         c.texts_markable();
-        if let Some(name) = self.marked() {
+        for name in self.marked().into_iter().chain(marked.as_deref().map(app_name)).collect::<BTreeSet<_>>() {
             c.mark(&t, &name);
         }
         self.spots = std::mem::take(&mut c.spots);
@@ -851,7 +874,7 @@ fn help(c: &mut Canvas, t: &Theme) {
         ("system services", "The kernel counts their disk traffic only together."),
         ("", ""),
         ("Space", "Freeze the whole screen. Recording goes on in the background."),
-        ("mouse", "Click anything to mark or unmark it. Buttons and column titles work too."),
+        ("mouse", "Click anything to mark or unmark it. An app gets marked in every block."),
         ("↑ ↓ Enter", "Select a line, which keeps the order, and open its app. Or click it twice."),
         ("f", "The lower panel over the whole page. Or click its title twice."),
         ("1 to 6", "Hide or show a block. Or click its number in the title or at the bottom."),
