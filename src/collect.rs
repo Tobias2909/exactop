@@ -200,6 +200,7 @@ mod tests {
             used: 0,
             cached: 0,
             swap: None,
+            zswap: 0,
             cpu: 0.0,
             io: None,
             vram: 0,

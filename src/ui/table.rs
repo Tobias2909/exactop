@@ -7,12 +7,14 @@ use crate::theme::{Rgb, Theme, ramp};
 pub const USED: usize = 0;
 pub const CACHED: usize = 1;
 pub const SWAP: usize = 2;
-pub const CPU: usize = 3;
-pub const GPU: usize = 4;
-pub const VRAM: usize = 5;
-pub const READ: usize = 6;
-pub const WRITE: usize = 7;
-pub const COLUMNS: usize = 8;
+/// Only shown on computers that use zswap.
+pub const ZSWAP: usize = 3;
+pub const CPU: usize = 4;
+pub const GPU: usize = 5;
+pub const VRAM: usize = 6;
+pub const READ: usize = 7;
+pub const WRITE: usize = 8;
+pub const COLUMNS: usize = 9;
 /// Sorting also works by name, which is no column with a number.
 pub const NAME: usize = COLUMNS;
 
@@ -21,6 +23,7 @@ const SHAPES: [(&str, &str, i32, i32); COLUMNS] = [
     ("RAM used", "GiB", 20, 6),
     ("cached", "", 0, 7),
     ("swap", "", 0, 6),
+    ("zswap", "", 0, 6),
     ("CPU", "", 12, 7),
     ("GPU", "", 6, 6),
     ("VRAM", "GiB", 12, 6),
@@ -118,7 +121,7 @@ fn text(column: usize, value: f64, guess: bool) -> String {
         CPU if value >= 0.05 => format!("{value:.1}%"),
         GPU if value >= 0.5 => format!("{sign}{value:.0}%"),
         READ | WRITE if rate(value) != "·" => format!("{sign}{}", rate(value)),
-        USED | CACHED | SWAP | VRAM if value >= f64::from(1 << 30) * 0.005 => {
+        USED | CACHED | SWAP | ZSWAP | VRAM if value >= f64::from(1 << 30) * 0.005 => {
             format!("{sign}{:.2}", value / f64::from(1 << 30))
         }
         _ => "·".into(),
@@ -135,12 +138,12 @@ struct Place {
 
 /// Bars and the small graph shrink before a number has to go, and grow with the window, so that
 /// the list always fills it.
-fn places(x: i32, w: i32, gpu: bool, spark: bool) -> Vec<Place> {
+fn places(x: i32, w: i32, hidden: &[usize], spark: bool) -> Vec<Place> {
     let sizes = [(1.0, 18), (0.7, 14), (0.5, 10), (0.35, 8), (0.0, 8), (0.0, 0)];
     let shape = |scale: f64, graph: i32| {
         let mut list = Vec::new();
         for (i, (.., bar, number)) in SHAPES.iter().enumerate() {
-            if gpu || !matches!(i, GPU | VRAM) {
+            if !hidden.contains(&i) {
                 let bar = (f64::from(*bar) * scale).round() as i32;
                 list.push((Some(i), bar, bar + number + 1));
             }
@@ -190,7 +193,7 @@ pub fn draw(
     };
     let start = left + 4 + names;
     let spark = rows.iter().any(|r| r.spark.is_some());
-    let places = places(start, w - names - 12, !x.v.frame.gpus.is_empty(), spark);
+    let places = places(start, w - names - 12, &x.hidden(), spark);
     for p in &places {
         let Some(column) = p.column else {
             let long = format!("CPU, last {}", time(x.v.history.seconds(p.bar * 2)));

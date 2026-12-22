@@ -114,8 +114,8 @@ fn print(frame: &Frame, mounts: &std::collections::BTreeMap<String, Vec<String>>
     }
     writeln!(
         out,
-        "\n{:30} {:>7} {:>7} {:>7} {:>7} {:>5} {:>6} {:>7} {:>7}",
-        "APP", "used", "cached", "swap", "CPU%", "GPU~", "VRAM", "read", "write"
+        "\n{:30} {:>7} {:>7} {:>7} {:>7} {:>7} {:>5} {:>6} {:>7} {:>7}",
+        "APP", "used", "cached", "swap", "zswap", "CPU%", "GPU~", "VRAM", "read", "write"
     )?;
     let mut apps: Vec<_> = frame.apps.iter().collect();
     apps.sort_by_key(|a| std::cmp::Reverse(a.used));
@@ -124,11 +124,12 @@ fn print(frame: &Frame, mounts: &std::collections::BTreeMap<String, Vec<String>>
         let rate = |v: Option<f64>| v.map_or("—".to_string(), |v| format!("{:.1}", v / 1e6));
         writeln!(
             out,
-            "{:30} {:>7} {:>7} {:>7} {:7.1} {:5.0} {:>6} {:>7} {:>7}",
+            "{:30} {:>7} {:>7} {:>7} {:>7} {:7.1} {:5.0} {:>6} {:>7} {:>7}",
             a.name.chars().take(30).collect::<String>(),
             gib(a.used),
             gib(a.cached),
             a.swap.map_or("—".into(), gib),
+            gib(a.zswap),
             100.0 * a.cpu / threads,
             a.gpu,
             gib(a.vram),

@@ -38,6 +38,8 @@ pub struct App {
     pub used: u64,
     pub cached: u64,
     pub swap: Option<u64>,
+    /// RAM zswap takes for its swapped memory. It is not part of `used`.
+    pub zswap: u64,
     /// 1.0 is one thread fully busy.
     pub cpu: f64,
     /// Per disk. `None` if the kernel does not count this app on its own.
@@ -148,6 +150,7 @@ pub struct Frame {
     /// RAM still charged for apps that are already closed.
     pub closed_used: u64,
     pub closed_swap: u64,
+    pub closed_zswap: u64,
     pub cpu: Cpu,
     pub apps: Vec<App>,
     pub disks: Vec<DiskUse>,
@@ -169,6 +172,7 @@ fn place<'a>(apps: &mut Vec<App>, index: &mut HashMap<&'a str, usize>, name: &'a
             used: 0,
             cached: 0,
             swap: None,
+            zswap: 0,
             cpu: 0.0,
             io: None,
             vram: 0,
@@ -260,6 +264,7 @@ impl Frame {
             let cached = own(&|m| m.cached);
             let used = own(&|m| m.current).saturating_sub(cached);
             let swap = own(&|m| m.swap.unwrap_or(0));
+            let zswap = own(&|m| m.zswap);
             let own_io = io[i].as_ref().map(|all| {
                 let mut left = all.clone();
                 for child in &group.children {
@@ -279,6 +284,7 @@ impl Frame {
                 }
                 frame.closed_used += used;
                 frame.closed_swap += swap;
+                frame.closed_zswap += zswap;
                 closed_cached += cached;
                 frame.cpu.by_closed += own_cpu;
                 let split = group.children.iter().all(|c| io[*c].is_some());
@@ -301,6 +307,7 @@ impl Frame {
             let app = &mut frame.apps[at];
             app.used += used;
             app.cached += cached;
+            app.zswap += zswap;
             if group.mem.as_ref().is_some_and(|m| m.swap.is_some()) {
                 app.swap = Some(app.swap.unwrap_or(0) + swap);
             }

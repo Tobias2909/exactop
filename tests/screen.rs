@@ -432,7 +432,29 @@ fn unknown_and_small_values_say_so() {
         (m.zram, m.zswap, m.zswapped, m.swap_used) = (zram, zswap, zswap * 3, 5 * gib);
         assert_eq!((has(&v, "● zram  "), has(&v, "● zswap  ")), (zram > 0, zswap > 0));
         assert_eq!((has(&v, "3.0 GiB in zswap"), has(&v, "2.0 GiB on disk")), (zswap > 0, zswap > 0));
+        assert_eq!(has(&v, " zswap  "), zswap > 0);
     }
+
+    // The RAM zswap takes is split into the apps, the closed ones and the rest.
+    v.frame.apps.iter_mut().for_each(|a| a.zswap = 0);
+    v.frame.apps[at].zswap = gib / 2;
+    v.frame.closed_zswap = gib / 8;
+    v.frame.mem.as_mut().unwrap().zswap = gib;
+    let mut u = ui();
+    let c = u.draw(Some(&v), None, 223, 57);
+    let (x, y) = place(&c, " zswap  ", 27);
+    let column = |c: &Canvas, name: &str| {
+        let line = place(c, name, y as usize + 1).1;
+        c.row(line)[x as usize - 1..x as usize + 6].iter().map(|c| c.ch).collect::<String>().trim().to_string()
+    };
+    let values = [&name, " closed apps ", " zswap  ", " unassigned ", " Total "].map(|n| column(&c, n));
+    assert_eq!(values, ["0.50", "0.12", "·", "0.38", "1.00"]);
+    // A click on the title brings the app that needs the most to the top.
+    u.key(Key::Click(x + 2, y), Some(&v));
+    let c = u.draw(Some(&v), None, 223, 57);
+    assert_eq!((place(&c, "zswap ▼", 27).1, place(&c, &name, 27).1), (y, y + 1));
+    // The kernel does not count it for the single processes of an app.
+    assert_eq!(column(&c, " 9000001 "), "—");
 }
 
 /// Where a text is on the screen.

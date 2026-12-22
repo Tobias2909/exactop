@@ -13,7 +13,7 @@ use crate::theme::{Rgb, Theme, ramp};
 use list::{CALM, Group, List};
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
-use table::{Around, CACHED, CPU, GPU, NAME, READ, Row, SWAP, USED, VRAM, WRITE};
+use table::{Around, CACHED, CPU, GPU, NAME, READ, Row, SWAP, USED, VRAM, WRITE, ZSWAP};
 
 /// Everything known at one moment. Freezing the screen keeps a copy of it.
 #[derive(Clone)]
@@ -108,7 +108,17 @@ struct Context<'a> {
     marked: Option<&'a String>,
 }
 
+/// Columns of the list that would always be empty on this computer.
+fn hidden(f: &Frame) -> Vec<usize> {
+    let gpu = f.gpus.is_empty().then_some([GPU, VRAM]).into_iter().flatten();
+    gpu.chain(f.mem.is_none_or(|m| m.zswap == 0).then_some(ZSWAP)).collect()
+}
+
 impl Context<'_> {
+    fn hidden(&self) -> Vec<usize> {
+        hidden(&self.v.frame)
+    }
+
     fn color(&self, key: &str) -> Rgb {
         self.colors.get(key).map_or(self.t.other, |i| self.t.apps[*i])
     }
@@ -291,9 +301,9 @@ impl Ui {
             Key::Char('d') => self.go(if self.mode == Mode::Disks { Mode::Apps } else { Mode::Disks }),
             Key::Tab => self.go(if self.mode == Mode::Processes { Mode::Apps } else { Mode::Processes }),
             Key::Char('s') => {
-                let gpu = view.is_none_or(|v| !v.frame.gpus.is_empty());
+                let hidden = view.map_or(Vec::new(), |v| hidden(&v.frame));
                 self.list.sort = (self.list.sort + 1) % (NAME + 1);
-                while !gpu && matches!(self.list.sort, GPU | VRAM) {
+                while hidden.contains(&self.list.sort) {
                     self.list.sort += 1;
                 }
                 self.list.sort_again();
@@ -545,6 +555,7 @@ impl Ui {
                         Some(a.used as f64),
                         Some(a.cached as f64),
                         a.swap.map(|s| s as f64),
+                        Some(a.zswap as f64),
                         Some(100.0 * a.cpu / x.threads()),
                         (a.gpu > 0.0 || !a.gpu_partly).then_some(a.gpu),
                         (a.vram > 0 || !a.gpu_partly).then_some(a.vram as f64),
@@ -583,6 +594,7 @@ impl Ui {
         gone.values[USED] = Some((mem.apps as f64 - sum(USED)).max(0.0));
         gone.values[CACHED] = Some((mem.cached_by_apps as f64 - sum(CACHED)).max(0.0));
         gone.values[SWAP] = Some(f.closed_swap as f64);
+        gone.values[ZSWAP] = Some(f.closed_zswap as f64);
         gone.values[CPU] = Some(100.0 * f.cpu.by_closed / x.threads());
         gone.values[READ] = Some(closed.read);
         gone.values[WRITE] = Some(closed.write);
@@ -601,6 +613,7 @@ impl Ui {
         open.values[USED] = Some(mem.unassigned as f64);
         open.values[CACHED] = Some((mem.cached - mem.cached_by_apps) as f64);
         open.values[SWAP] = Some((mem.swap_used as f64 - sum(SWAP) - f.closed_swap as f64).max(0.0));
+        open.values[ZSWAP] = Some((mem.zswap as f64 - sum(ZSWAP) - f.closed_zswap as f64).max(0.0));
         open.values[GPU] = Some((gpu - sum(GPU)).max(0.0));
         open.values[VRAM] = Some((vram - sum(VRAM)).max(0.0));
         open.values[READ] = Some(nobody.read);
@@ -610,6 +623,7 @@ impl Ui {
             Some(mem.used as f64),
             Some(mem.cached as f64),
             Some(mem.swap_used as f64),
+            Some(mem.zswap as f64),
             Some(100.0 * f.cpu.busy / x.threads()),
             Some(gpu),
             Some(vram),
@@ -689,11 +703,12 @@ impl Ui {
         let io = app.traffic().unwrap_or_default();
         let cpu = 100.0 * app.cpu / x.threads();
         let swap = app.swap.unwrap_or(0) as f64;
-        let total = [app.used as f64, app.cached as f64, swap, cpu, app.gpu, app.vram as f64, io.read, io.write];
+        let total =
+            [app.used as f64, app.cached as f64, swap, app.zswap as f64, cpu, app.gpu, app.vram as f64, io.read, io.write];
         // What the processes do not have alone: shared memory, the kernel's part, ended ones.
         let mut shared = Row::line("shared, kernel, ended", t.kernel);
         let mut rest = Row::line("processes", t.other);
-        for i in [CACHED, READ, WRITE] {
+        for i in [CACHED, ZSWAP, READ, WRITE] {
             // Sums of estimates would only look exact.
             shared.values[i] = None;
             rest.values[i] = None;
@@ -854,6 +869,8 @@ fn process(x: &Context, p: &ProcessUse, cached: Option<f64>) -> Row {
             Some(p.used as f64),
             Some((p.cached as f64).min(cached.unwrap_or(f64::MAX))),
             Some(p.swap as f64),
+            // The kernel only counts it for the whole app.
+            None,
             p.cpu.map(|v| 100.0 * v / x.threads()),
             gpu(|g, pid| g.percent_of(pid)),
             gpu(|g, pid| g.vram_by_pid.get(&pid).map_or(0.0, |v| *v as f64)),
@@ -869,7 +886,7 @@ fn help(c: &mut Canvas, t: &Theme) {
         ("used", "RAM the programs themselves occupy. Only closing them frees it."),
         ("cached", "Files the kernel keeps in RAM for speed. It drops them when RAM is needed."),
         ("swap", "Memory moved out of the way. In zram and zswap it is compressed and stays in RAM."),
-        ("zram, zswap", "The RAM that compressed swap takes. It is part of \"used\"."),
+        ("zram, zswap", "The RAM that compressed swap takes. It is part of \"used\". Per app only for zswap."),
         ("closed apps", "What programs left behind that have ended. Mostly files kept in RAM."),
         ("kernel", "RAM and CPU time of the kernel that belong to no app."),
         ("graphics driver", "RAM it takes for the programs that use the graphics card."),

@@ -37,7 +37,12 @@ fn sample(at: Instant, rows: &[Row], disk: u64) -> Sample {
             path: r.path.into(),
             id: r.id,
             parent: r.parent,
-            mem: (!r.path.is_empty()).then_some(GroupMem { current: r.ram.0, cached: r.ram.1, swap: Some(r.ram.0 / 10) }),
+            mem: (!r.path.is_empty()).then_some(GroupMem {
+                current: r.ram.0,
+                cached: r.ram.1,
+                swap: Some(r.ram.0 / 10),
+                zswap: r.ram.0 / 50,
+            }),
             cpu: Some(Timed { at, value: r.cpu_ms * 1000 }),
             io: r.written.map(timed),
             ..Group::default()
@@ -110,6 +115,7 @@ fn a_new_app_counts_from_zero_and_a_closed_one_is_not_lost() {
     near(cause(&f, &Cause::Unassigned), 10.0);
     // 1000 bytes and 500 of cache are still charged to the closed app, and 150 of its swap.
     assert_eq!((f.apps[0].used, f.apps[0].cached, f.closed_used, f.closed_swap), (3_000, 500, 1_000, 150));
+    assert_eq!((f.apps[0].zswap, f.closed_zswap), (70, 30));
     assert_eq!(f.mem.unwrap().cached_by_apps, 500 + 500);
 }
 

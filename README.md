@@ -20,7 +20,8 @@ as it is, in case it helps someone else.
   line, with every large program it started below it
 * **Memory split completely** into what each app uses, what it only keeps
   cached, compressed swap (zram and zswap), the kernel, the graphics driver and
-  what closed programs left behind. Whatever has no owner is shown as unassigned and never
+  what closed programs left behind. With zswap, the list also shows how much of
+  its RAM each app needs. Whatever has no owner is shown as unassigned and never
   hidden
 * **CPU** with both threads of every core, clock, temperature and power
 * **GPU and VRAM** split by app, for NVIDIA and AMD

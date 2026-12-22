@@ -14,6 +14,8 @@ pub struct GroupMem {
     /// File contents the kernel can drop. May lag a little on small changes.
     pub cached: u64,
     pub swap: Option<u64>,
+    /// RAM zswap takes for the swapped memory of the group.
+    pub zswap: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -73,10 +75,11 @@ pub fn read_memory(paths: &Paths, groups: &mut [Group]) {
 }
 
 fn memory(current: u64, stat: &str, swap: Option<u64>) -> Option<GroupMem> {
-    let current = current.saturating_sub(parse::value(stat, "zswap").unwrap_or(0));
+    let zswap = parse::value(stat, "zswap").unwrap_or(0);
+    let current = current.saturating_sub(zswap);
     // "file" contains shared memory, which cannot be dropped.
     let cached = parse::value(stat, "file")?.saturating_sub(parse::value(stat, "shmem")?);
-    Some(GroupMem { current, cached: cached.min(current), swap })
+    Some(GroupMem { current, cached: cached.min(current), swap, zswap })
 }
 
 pub fn read_cpu(paths: &Paths, groups: &mut [Group]) {
@@ -103,7 +106,7 @@ mod tests {
     fn zswap_does_not_count_for_the_app() {
         let stat = "anon 500\nfile 300\nshmem 100\nzswap 150\nzswapped 450\n";
         let mem = memory(1000, stat, Some(600)).unwrap();
-        assert_eq!((mem.current, mem.cached, mem.swap), (850, 200, Some(600)));
+        assert_eq!((mem.current, mem.cached, mem.swap, mem.zswap), (850, 200, Some(600), 150));
         // Kernels without zswap do not have the lines.
         assert_eq!(memory(1000, "file 300\nshmem 100\n", None).unwrap().current, 1000);
     }

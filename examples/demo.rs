@@ -118,6 +118,7 @@ fn frame(step: usize) -> Frame {
             used: bytes(ram[0]),
             cached: bytes(ram[1]),
             swap: Some(bytes(ram[2])),
+            zswap: 0,
             cpu: load[0] / 100.0 * threads * now,
             io: (traffic[0] >= 0.0).then(|| [((259, disk as u32), rate)].into()),
             vram: bytes(vram),

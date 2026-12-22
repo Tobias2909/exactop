@@ -87,7 +87,7 @@ pub struct Theme {
     pub gpu_graph: [Rgb; 3],
     pub write: Rgb,
     /// One per column of the list. Without it the bars have the color of their app.
-    pub columns: Option<[Rgb; 8]>,
+    pub columns: Option<[Rgb; 9]>,
 }
 
 const BUILT_IN: [&str; 6] = [
@@ -151,7 +151,7 @@ impl Theme {
             write: if topics { disks[2] } else { main[0] },
             columns: topics.then(|| {
                 let (m, c, g, d) = (memory[0], cpu[0], gpu[0], disks[0]);
-                [m, m, m, c, g, g, d, disks[2]]
+                [m, m, m, m, c, g, g, d, disks[2]]
             }),
         })
     }
