@@ -57,7 +57,7 @@ fn main() -> ExitCode {
 fn run(theme: Option<&str>) -> std::io::Result<()> {
     let mut ui = Ui::new(Config::load(), theme);
     let terminal = Terminal::open()?;
-    let collector = Collector::start(Paths::default())?;
+    let collector = Collector::start(Paths::default(), ui.every())?;
     let true_color = std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit");
     let mut history = History::default();
     let mut live: Option<View> = None;
@@ -75,12 +75,13 @@ fn run(theme: Option<&str>) -> std::io::Result<()> {
             match ui.key(key, view) {
                 Action::Nothing => {}
                 Action::Quit => return Ok(()),
+                Action::Refresh => collector.set_refresh(ui.every()),
                 Action::Freeze => frozen = if frozen.is_some() { None } else { live.clone().map(|v| (v, Instant::now())) },
             }
         }
         for update in collector.updates() {
             new = true;
-            history.add(&update.frame);
+            history.add(&update.frame, update.every);
             live = Some(View::new(update, history.clone()));
         }
         let size = terminal.size();

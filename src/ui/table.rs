@@ -1,4 +1,5 @@
 //! How the list looks: one line per app or process, the same columns for both.
+use super::panels::time;
 use super::{Context, rate};
 use crate::canvas::{Canvas, Click, width};
 use crate::theme::{Rgb, Theme, ramp};
@@ -184,8 +185,7 @@ pub fn draw(
     let places = places(start, w - names - 12, !x.v.frame.gpus.is_empty(), spark);
     for p in &places {
         let Some(column) = p.column else {
-            let seconds = (p.bar * 2).min(x.v.history.len() as i32);
-            let long = format!("CPU, last {seconds} s");
+            let long = format!("CPU, last {}", time(x.v.history.seconds(p.bar * 2)));
             let color = t.columns.map_or(t.label, |c| c[CPU]);
             c.put(p.x, y + 1, if width(&long) <= p.bar + 2 { &long } else { "history" }, color, false);
             continue;

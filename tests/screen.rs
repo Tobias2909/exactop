@@ -11,12 +11,12 @@ use std::time::{Duration, Instant};
 
 /// Real data of this computer.
 fn view() -> View {
-    let collector = Collector::start(Paths::default()).unwrap();
+    let collector = Collector::start(Paths::default(), Duration::from_secs(1)).unwrap();
     let mut history = History::default();
     let start = Instant::now();
     loop {
         for update in collector.updates() {
-            history.add(&update.frame);
+            history.add(&update.frame, update.every);
             if history.len() >= 3 {
                 return View::new(update, history);
             }
@@ -352,6 +352,9 @@ fn buttons_and_titles_can_be_clicked() {
     assert!(has(&press(" ? ").1, " Help "));
     // The help covers the rest, so a click anywhere only closes it.
     assert!(!has(&press("Unmark, or go back").1, " Help "));
+    let (action, lines) = press(" r ");
+    assert_eq!(action, Action::Refresh);
+    assert!(has(&lines, "live   every 2 s"));
     assert_eq!(press(" Space ").0, Action::Freeze);
     assert_eq!(press(" q ").0, Action::Quit);
 }

@@ -125,7 +125,7 @@ pub fn cpu(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     let values = x.v.history.last(graph * 2, |p| p.cpu);
     c.graph(left + 2, y + 2, graph, h - 3, &values, 100.0, &t.cpu_graph, t.track);
     c.markable("CPU graph", (left + 2, y + 1, graph, h - 2));
-    let caption = format!("last {} s, scale 0-100%", values.len());
+    let caption = format!("last {}, scale 0-100%", time(x.v.history.seconds(graph * 2)));
     c.put(left + 2, y + 1, if width(&caption) <= graph { &caption } else { "0-100%" }, t.dim, false);
 
     let right = left + w - side - 2;
@@ -355,6 +355,11 @@ fn cause(x: &Context, cause: &Cause) -> (Rgb, String) {
 fn total(x: &Context) -> Rate {
     let rates = x.v.frame.disks.iter().filter_map(|d| d.rate);
     rates.fold(Rate::default(), |a, b| Rate { read: a.read + b.read, write: a.write + b.write })
+}
+
+/// A length of time for the captions of graphs.
+pub fn time(seconds: f64) -> String {
+    if seconds < 600.0 { format!("{seconds:.0} s") } else { format!("{:.0} min", seconds / 60.0) }
 }
 
 /// Below this a disk counts as idle.

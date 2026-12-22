@@ -23,11 +23,13 @@ pub struct View {
     pub processes: Vec<ProcessUse>,
     pub places: Places,
     pub taken: Instant,
+    every: Duration,
 }
 
 impl View {
     pub fn new(update: Update, history: History) -> View {
-        View { frame: update.frame, history, processes: update.processes, places: update.places, taken: Instant::now() }
+        let Update { frame, places, processes, every } = update;
+        View { frame, history, processes, places, taken: Instant::now(), every }
     }
 }
 
@@ -43,6 +45,8 @@ enum Mode {
 pub enum Action {
     Nothing,
     Freeze,
+    /// The time between two readings was changed.
+    Refresh,
     Quit,
 }
 
@@ -143,6 +147,10 @@ impl Ui {
 
     pub fn theme_names(&self) -> Vec<&str> {
         self.themes.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    pub fn every(&self) -> Duration {
+        self.config.every()
     }
 
     fn go(&mut self, mode: Mode) {
@@ -275,6 +283,12 @@ impl Ui {
                     self.problem = Some(format!("the theme could not be saved: {e}"));
                 }
             }
+            Key::Char('r') => {
+                if let Err(e) = self.config.next_refresh() {
+                    self.problem = Some(format!("the refresh could not be saved: {e}"));
+                }
+                return Action::Refresh;
+            }
             Key::Enter => self.open(),
             Key::Click(x, y) => return self.click(x, y, view),
             Key::Esc if !self.list.filter.is_empty() => self.list.search(String::clear),
@@ -373,13 +387,15 @@ impl Ui {
             c.fill(i, 0, 1, 1, ramp(&t.main, f64::from(i) / f64::from(c.w)));
         }
         c.put(2, 0, "exactop", t.header, true);
-        let late = x.v.taken.elapsed().as_secs();
+        let late = x.v.taken.elapsed();
+        // After a change the next reading may still follow the old time.
+        let missing = late > x.v.every.max(self.every()) + Duration::from_secs(3);
         let state = match frozen {
             Some(time) => format!("❚❚ frozen for {} s, still recording", time.as_secs()),
-            None if late > 3 => format!("● no new data for {late} s"),
-            None => "● live   every 1 s".to_string(),
+            None if missing => format!("● no new data for {} s", late.as_secs()),
+            None => format!("● live   every {} s", self.config.refresh()),
         };
-        c.put(12, 0, &state, t.header, frozen.is_some() || late > 3);
+        c.put(12, 0, &state, t.header, frozen.is_some() || missing);
         if let Some(m) = &x.v.frame.mem {
             let left = gib(m.unassigned as f64);
             let text = format!("{:.0}% of used RAM assigned   {left} GiB unassigned", x.v.frame.check.ram_assigned);
@@ -420,6 +436,7 @@ impl Ui {
             return;
         }
         let theme = if c.w >= 140 { format!("theme: {}", t.name) } else { "theme".into() };
+        let refresh = format!("every {} s", self.config.refresh());
         let marked = self.marked().is_some() || !self.list.filter.is_empty();
         let back = match self.mode {
             _ if marked => Some(("Esc", "clear")),
@@ -437,6 +454,7 @@ impl Ui {
             (self.mode != Mode::Disks).then_some(("s", "sort")),
             Some(("d", if self.mode == Mode::Disks { "apps" } else { "disks" })),
             Some(("f", if self.whole { "show panels" } else { "whole page" })),
+            Some(("r", refresh.as_str())),
             Some(("t", theme.as_str())),
             Some(("?", "help")),
             Some(("q", "quit")),
@@ -444,7 +462,7 @@ impl Ui {
         let mut keys: Vec<(&str, &str)> = keys.into_iter().flatten().collect();
         let long = |keys: &[(&str, &str)], gap: i32| keys.iter().map(|(k, t)| width(k) + width(t) + 3 + gap).sum::<i32>();
         // The help lists all of them, so the less common ones may go.
-        for less in ["← →", "f", "s", "d", "/"] {
+        for less in ["r", "← →", "f", "s", "d", "/"] {
             if long(&keys, 1) > c.w - 2 {
                 keys.retain(|(key, _)| *key != less);
             }
@@ -723,7 +741,6 @@ fn help(c: &mut Canvas, t: &Theme) {
         ("closed apps", "What programs left behind that have ended. Mostly files kept in RAM."),
         ("kernel", "RAM and CPU time of the kernel that belong to no app."),
         ("unassigned", "In use, but the kernel does not say by whom. Often drivers."),
-        ("", ""),
         ("~", "An estimate. The graphics driver only takes samples per program. Processes can"),
         ("", "share cached files, and the kernel counts their swapping as disk traffic."),
         ("·", "Nothing, or too little to show."),
@@ -742,14 +759,22 @@ fn help(c: &mut Canvas, t: &Theme) {
         ("Tab", "Every single process below its app, instead of only the large programs."),
         ("/ s", "Search by name or process ID, sort by the next column."),
         ("d", "All disks with everyone who causes traffic."),
+        ("r", "How often everything is read: every 0.5, 1, 2, 5 or 10 s."),
         ("t", "Next theme. Own ones go to ~/.config/exactop/themes/."),
         ("Esc", "Unmark, or go back."),
     ];
     let (w, h) = (104, TEXT.len() as i32 + 4);
     let (x, y) = ((c.w - w) / 2, (c.h - h) / 2);
     c.card(t, x, y, w, h, "Help", "any key closes this", &t.main);
-    for (i, (name, text)) in TEXT.iter().enumerate() {
-        c.put(x + 3, y + 2 + i as i32, name, t.main[0], true);
-        c.put(x + 21, y + 2 + i as i32, text, t.text, false);
+    let mut striped = false;
+    for (line, (name, text)) in (y + 2..).zip(TEXT) {
+        // A second line belongs to the name above it.
+        striped = if text.is_empty() { false } else { striped != !name.is_empty() };
+        if striped {
+            // Stronger than in the list, because there are no bars that lead the eye.
+            c.fill(x + 1, line, w - 2, 1, t.row.mix(t.track, 0.4));
+        }
+        c.put(x + 3, line, name, t.main[0], true);
+        c.put(x + 21, line, text, t.text, false);
     }
 }

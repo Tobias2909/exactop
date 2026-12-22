@@ -8,11 +8,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
-
-pub const INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug)]
 pub struct ProcessUse {
@@ -38,6 +36,8 @@ pub struct Update {
     pub frame: Frame,
     pub places: Places,
     pub processes: Vec<ProcessUse>,
+    /// The time between two readings that was set.
+    pub every: Duration,
 }
 
 /// What was read of a process the last time.
@@ -107,24 +107,31 @@ impl Tracker {
 
 pub struct Collector {
     updates: Receiver<Update>,
+    changes: Sender<Duration>,
     /// Gets a byte with every update, so that waiting for keys also ends then.
     wake: UnixStream,
 }
 
 impl Collector {
-    pub fn start(paths: Paths) -> std::io::Result<Collector> {
+    pub fn start(paths: Paths, every: Duration) -> std::io::Result<Collector> {
         let (send, updates) = channel();
+        let (changes, changed) = channel();
         let (wake, mut waker) = UnixStream::pair()?;
         wake.set_nonblocking(true)?;
         waker.set_nonblocking(true)?;
         thread::spawn(move || {
-            run(paths, &mut |update| {
+            run(paths, every, &changed, &mut |update| {
                 let sent = send.send(update).is_ok();
                 let _ = waker.write(&[1]);
                 sent
             })
         });
-        Ok(Collector { updates, wake })
+        Ok(Collector { updates, changes, wake })
+    }
+
+    /// Counts from the last reading on, so a shorter time is noticed at once.
+    pub fn set_refresh(&self, every: Duration) {
+        let _ = self.changes.send(every);
     }
 
     pub fn fd(&self) -> RawFd {
@@ -137,19 +144,25 @@ impl Collector {
     }
 }
 
-fn run(paths: Paths, send: &mut dyn FnMut(Update) -> bool) {
+fn run(paths: Paths, mut every: Duration, changed: &Receiver<Duration>, send: &mut dyn FnMut(Update) -> bool) {
     let mut sampler = Sampler::new(paths);
     let mut tracker = Tracker::default();
     let mut places = (Instant::now(), disk::mounts(&sampler.paths));
     let mut before = sampler.take();
     // Load needs two readings, so take the first one of every process now.
     tracker.read(&sampler.paths, &Frame::between(&before, &before));
-    // The first picture should not take a whole second.
-    let mut next = Instant::now() + INTERVAL / 4;
+    // The first picture should not take long.
+    let mut next = Instant::now() + every.min(Duration::from_secs(1)) / 4;
     loop {
-        thread::sleep(next.saturating_duration_since(Instant::now()));
+        loop {
+            match changed.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(new) => (every, next) = (new, before.at + new),
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
         // After a pause, such as a suspended computer, do not try to catch up.
-        next = (next + INTERVAL).max(Instant::now() + INTERVAL / 2);
+        next = (next + every).max(Instant::now() + every / 2);
         if places.0.elapsed() > Duration::from_secs(10) {
             places = (Instant::now(), disk::mounts(&sampler.paths));
         }
@@ -157,7 +170,7 @@ fn run(paths: Paths, send: &mut dyn FnMut(Update) -> bool) {
         let frame = Frame::between(&before, &now);
         before = now;
         let processes = tracker.read(&sampler.paths, &frame);
-        if !send(Update { frame, places: places.1.clone(), processes }) {
+        if !send(Update { frame, places: places.1.clone(), processes, every }) {
             return;
         }
     }
@@ -203,5 +216,28 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert_eq!((before.as_str(), after.as_str()), ("sh", "sleep"));
+    }
+
+    #[test]
+    fn a_new_refresh_counts_at_once() {
+        let collector = Collector::start(Paths::default(), Duration::from_secs(60)).unwrap();
+        let next = |most: f64| {
+            let start = Instant::now();
+            loop {
+                if let Some(update) = collector.updates().next() {
+                    return update;
+                }
+                assert!(start.elapsed().as_secs_f64() < most, "nothing new for {most} s");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        assert_eq!(next(5.0).every, Duration::from_secs(60));
+        let every = Duration::from_millis(500);
+        collector.set_refresh(every);
+        for _ in 0..3 {
+            let update = next(2.0);
+            assert_eq!(update.every, every);
+            assert!((0.45..0.8).contains(&update.frame.seconds), "{} s", update.frame.seconds);
+        }
     }
 }
