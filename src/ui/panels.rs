@@ -307,9 +307,14 @@ pub fn sensors(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
             (rank(&s.name), x.config.name(&s.id, &s.name), f64::from(s.celsius), hot)
         })
         .collect();
+    let cards = f.gpus.iter().filter(|g| !g.inside).count();
     for (i, g) in f.gpus.iter().enumerate() {
         if let Some(v) = g.celsius {
-            let name = if f.gpus.len() > 1 { format!("GPU {}", i + 1) } else { "GPU".into() };
+            let name = match () {
+                _ if g.inside && f.gpus.len() > 1 => "iGPU".into(),
+                _ if cards > 1 => format!("GPU {}", i + 1),
+                _ => "GPU".into(),
+            };
             list.push((2, x.config.name(&format!("gpu{i}"), &name), f64::from(v), 90.0));
         }
     }
@@ -331,7 +336,8 @@ pub fn sensors(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     let mut fans: Vec<(String, u32)> = f.fans.iter().map(|f| (x.config.name(&f.id, &f.name), f.rpm)).collect();
     for (i, g) in f.gpus.iter().enumerate() {
         for (k, rpm) in g.fans.iter().enumerate() {
-            fans.push((x.config.name(&format!("gpu{i}/fan{k}"), &format!("GPU {}", k + 1)), *rpm));
+            let name = if g.fans.len() > 1 { format!("GPU {}", k + 1) } else { "GPU".into() };
+            fans.push((x.config.name(&format!("gpu{i}/fan{k}"), &name), *rpm));
         }
     }
     let fastest = fans.iter().map(|f| f.1).max().unwrap_or(0).max(1500);

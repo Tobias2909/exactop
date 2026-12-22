@@ -9,6 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Clone, Debug, Default)]
 pub struct Gpu {
     pub name: String,
+    /// Part of the processor, not a card.
+    pub inside: bool,
     pub percent: Option<u32>,
     /// Used by programs and the driver, without the part in `reserved`.
     pub vram_used: Option<u64>,

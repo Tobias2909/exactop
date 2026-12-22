@@ -416,10 +416,17 @@ fn unknown_and_small_values_say_so() {
         }
     }
 
-    // Compressed swap has a line, but only the kind there is.
     let has = |v: &View, what: &str| {
         lines(&ui().draw(Some(v), None, 223, 57)).iter().any(|l| l.iter().collect::<String>().contains(what))
     };
+    // The graphics inside the processor are no second card.
+    v.frame.gpus[0].celsius = Some(50);
+    v.frame.gpus.push(Gpu { celsius: Some(40), inside: true, ..Gpu::default() });
+    assert!(has(&v, "iGPU ") && !has(&v, "GPU 2 "));
+    v.frame.gpus[1].inside = false;
+    assert!(!has(&v, "iGPU ") && has(&v, "GPU 2 "));
+
+    // Compressed swap has a line, but only the kind there is.
     for (zram, zswap) in [(gib, 0), (0, gib), (0, 0)] {
         let m = v.frame.mem.as_mut().unwrap();
         (m.zram, m.zswap, m.zswapped, m.swap_used) = (zram, zswap, zswap * 3, 5 * gib);

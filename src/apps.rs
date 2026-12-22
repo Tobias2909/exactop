@@ -4,7 +4,7 @@ use crate::cgroup::Group;
 use crate::parse;
 use crate::process;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
@@ -87,9 +87,28 @@ fn short(id: &str) -> &str {
     parts.iter().rev().find(|p| !generic.contains(p)).unwrap_or(&id)
 }
 
+/// Steam calls a game `steam-app123` and keeps its name in a small file next to it.
+fn steam_game(steam: &Path, id: &str) -> Option<String> {
+    let number: u64 = id.strip_prefix("steam-app")?.parse().ok()?;
+    // Lines look like `"name"   "The Game"`.
+    let values = |file: PathBuf, key: &str| -> Vec<String> {
+        let text = parse::read(file).unwrap_or_default();
+        let value =
+            |line: &str| Some(line.trim().strip_prefix(key)?.trim().strip_prefix('"')?.strip_suffix('"')?.replace('\\', ""));
+        text.lines().filter_map(value).collect()
+    };
+    let libraries = values(steam.join("steamapps/libraryfolders.vdf"), "\"path\"");
+    [steam.to_path_buf()].into_iter().chain(libraries.into_iter().map(PathBuf::from)).find_map(|library| {
+        let found = values(library.join(format!("steamapps/appmanifest_{number}.acf")), "\"name\"");
+        found.into_iter().find(|name| !name.is_empty())
+    })
+}
+
 #[derive(Default)]
 pub struct Names {
     folders: Vec<PathBuf>,
+    /// Where Steam may be installed.
+    steam: Vec<PathBuf>,
     desktop: HashMap<String, Option<String>>,
     /// Tab names, kept as long as the same processes run in the tab.
     tabs: HashMap<u64, (Vec<i32>, String)>,
@@ -98,11 +117,13 @@ pub struct Names {
 impl Names {
     pub fn new() -> Self {
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        let user = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| Some(home?.join(".local/share")));
+        let user = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| Some(home.as_ref()?.join(".local/share")));
+        let flatpak_steam = home.map(|h| h.join(".var/app/com.valvesoftware.Steam/.local/share"));
+        let steam = user.iter().chain(&flatpak_steam).map(|f| f.join("Steam")).collect();
         let system = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
         let flatpak = PathBuf::from("/var/lib/flatpak/exports/share");
         let folders = user.into_iter().chain(system.split(':').map(PathBuf::from)).chain([flatpak]);
-        Names { folders: folders.map(|f| f.join("applications")).collect(), ..Names::default() }
+        Names { folders: folders.map(|f| f.join("applications")).collect(), steam, ..Names::default() }
     }
 
     /// A key that is equal for groups of the same app, and the name to show.
@@ -124,6 +145,7 @@ impl Names {
             let line = entry.lines().skip(1).take_while(|l| !l.starts_with('[')).find_map(|l| l.strip_prefix("Name="))?;
             Some(line.trim().to_string())
         });
+        let name = name.or_else(|| self.steam.iter().find_map(|steam| steam_game(steam, id)));
         self.desktop.insert(id.to_string(), name.clone());
         name
     }
@@ -200,6 +222,29 @@ mod tests {
         assert_eq!(id("x.service"), "x");
         assert_eq!(unit(&format!("/system.slice/docker-{}.scope", "a".repeat(64))).id, "container aaaaaaaaaaaa");
         assert_eq!(unit("/user.slice/user-1000.slice/user@1000.service/init.scope").id, "user@1000");
+    }
+
+    #[test]
+    fn steam_games_have_their_real_name() {
+        let base = std::env::temp_dir().join(format!("exactop-steam-{}", std::process::id()));
+        let (steam, other) = (base.join("Steam"), base.join("other disk"));
+        let write = |file: PathBuf, text: String| {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        let list = format!("\"libraryfolders\"\n{{\n\t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}\n", other.display());
+        write(steam.join("steamapps/libraryfolders.vdf"), list);
+        let game = |name: &str| format!("\"AppState\"\n{{\n\t\"appid\"\t\t\"1\"\n\t\"name\"\t\t\"{name}\"\n}}\n");
+        write(steam.join("steamapps/appmanifest_100.acf"), game("First Game"));
+        write(other.join("steamapps/appmanifest_200.acf"), game(r#"The \"Second\" Game"#));
+        assert_eq!(steam_game(&steam, "steam-app100").as_deref(), Some("First Game"));
+        assert_eq!(steam_game(&steam, "steam-app200").as_deref(), Some("The \"Second\" Game"));
+        // Not installed, not a game, and no Steam at all.
+        assert_eq!(steam_game(&steam, "steam-app300"), None);
+        assert_eq!(steam_game(&steam, "steam"), None);
+        assert_eq!(steam_game(&base.join("nothing"), "steam-app100"), None);
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(id("app-steam-app100-4242.scope"), "steam-app100");
     }
 
     #[test]

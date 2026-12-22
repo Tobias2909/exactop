@@ -161,7 +161,9 @@ fn clients(paths: &Paths, pid: i32) -> Option<Vec<(Instant, Client)>> {
 }
 
 fn card(card: &Card) -> Gpu {
-    let mut gpu = Gpu { name: card.name.clone(), ..Gpu::default() };
+    // Only graphics inside a processor have this voltage.
+    let inside = card.hwmon.as_ref().is_some_and(|h| h.join("in1_input").exists());
+    let mut gpu = Gpu { name: card.name.clone(), inside, ..Gpu::default() };
     let file = |name: &str| parse::read_u64(card.device.join(name));
     gpu.vram_total = file("mem_info_vram_total");
     // A card that switched itself off stays off.

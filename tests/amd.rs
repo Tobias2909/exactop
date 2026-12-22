@@ -82,6 +82,7 @@ fn tree(name: &str) -> Tree {
             ("mem_info_vram_used", "20000000\n"),
             ("mem_info_vram_total", "536870912\n"),
             ("hwmon/hwmon2/power1_input", "9000000\n"),
+            ("hwmon/hwmon2/in1_input", "700\n"),
         ],
     );
     tree
@@ -95,6 +96,8 @@ fn a_card_shows_what_its_driver_says() {
     assert_eq!((big.percent, big.vram_used, big.vram_total), (Some(40), Some(3 << 30), Some(17_163_091_968)));
     assert_eq!((big.celsius, big.watts, big.fans.clone()), (Some(51), Some(87.5), vec![1210]));
     assert_eq!((gpus[1].watts, gpus[1].celsius, gpus[1].fans.len()), (Some(9.0), None, 0));
+
+    assert_eq!((gpus[0].inside, gpus[1].inside), (false, true));
 
     // A card that is switched off has no values, not old ones and not zero.
     tree.write(&format!("sys/devices/pci0000:00/{CARD}/power/runtime_status"), "suspended\n");
