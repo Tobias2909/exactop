@@ -23,7 +23,7 @@ exactop is a lightweight monitor. It only reads: it never loads kernel modules, 
 - The first version runs without root. Every total is correct without it.
 - CPU panel: load of both threads of every core, clock per core, chip temperature and package power. Count cores and threads separately.
 - Fans, sensors and disks can be renamed in `~/.config/exactop/config`, for example `name.nct6687/fan1 = Front top`.
-- Every color comes from a theme (`themes/*.theme`). Built in: Neon (the default), Nord, Gruvbox, Dracula, Ocean and Paper (light). `t` switches and remembers the choice, own files go to `~/.config/exactop/themes/`. No color is written into the drawing code. A test checks the contrast of every theme.
+- Every color comes from a theme (`themes/*.theme`). Built in: Neon (the default), Sunset Drive, Ocean, Gruvbox, Classic (neutral gray) and Paper (light). `t` switches and remembers the choice, own files go to `~/.config/exactop/themes/`. No color is written into the drawing code. A test checks the contrast of every theme.
 - Opening an app replaces the list with its processes and larger graphs, the panels on top stay. Esc goes back.
 - License: MIT.
 - First version: RAM, swap/zram, CPU, NVIDIA GPU and VRAM, disks (read, write, busy, and which app causes it), temperatures. Later: network, AMD/Intel.

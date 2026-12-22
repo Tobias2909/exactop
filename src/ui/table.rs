@@ -196,7 +196,11 @@ pub fn draw(
     }
     // The lines below stay at the bottom, however many apps there are.
     line = y + h - 3 - fixed.len() as i32;
-    for row in [rest].into_iter().chain(fixed) {
+    for (i, row) in [rest].into_iter().chain(fixed).enumerate() {
+        // Striped like the rows above, so that the eye finds the way to the numbers.
+        if i % 2 == 1 {
+            c.fill(left + 1, line, w - 2, 1, t.row);
+        }
         one(c, t, row, &places, left, line, names, t.label, None);
         line += 1;
     }

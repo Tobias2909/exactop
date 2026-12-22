@@ -77,9 +77,9 @@ mod tests {
     fn saving_the_theme_keeps_the_rest() {
         let folder = env::temp_dir().join(format!("exactop-config-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("config"), "# mine\nname.nct6687/fan1 = Front\ntheme = Nord\nother = 1\n").unwrap();
+        fs::write(folder.join("config"), "# mine\nname.nct6687/fan1 = Front\ntheme = Classic\nother = 1\n").unwrap();
         let mut config = Config::from(Some(folder.clone()));
-        assert_eq!(config.theme.as_deref(), Some("Nord"));
+        assert_eq!(config.theme.as_deref(), Some("Classic"));
         assert_eq!(config.name("nct6687/fan1", "Fan 1"), "Front");
         assert_eq!(config.name("x", "Fan 2"), "Fan 2");
         config.save_theme("Paper").unwrap();
