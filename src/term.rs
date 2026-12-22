@@ -24,8 +24,8 @@ pub enum Key {
     End,
     WheelUp,
     WheelDown,
-    /// The line on the screen that was clicked.
-    Click(i32),
+    /// The character on the screen that was clicked, from the left and from the top.
+    Click(i32, i32),
     Quit,
 }
 
@@ -193,10 +193,10 @@ fn keys(bytes: &[u8]) -> Vec<Key> {
 /// Reports look like `64;10;20M`: button, column, line, and `m` when it was let go.
 fn mouse(text: &str) -> Option<Key> {
     let numbers: Vec<i32> = text.strip_suffix('M')?.split(';').filter_map(|n| n.parse().ok()).collect();
-    let [button, _, line] = numbers[..] else { return None };
+    let [button, column, line] = numbers[..] else { return None };
     // Shift, Alt and Ctrl are added to the button as 4, 8 and 16.
     match button & !28 {
-        0 => Some(Key::Click(line - 1)),
+        0 => Some(Key::Click(column - 1, line - 1)),
         64 => Some(Key::WheelUp),
         65 => Some(Key::WheelDown),
         _ => None,
@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(keys(b"\x1b[5~\x1b[1;5C\x03"), [Key::PageUp, Key::Quit]);
         assert_eq!(
             keys(b"\x1b[D\x1b[<65;10;20M\x1b[<0;3;7M\x1b[<0;3;7mq"),
-            [Key::Left, Key::WheelDown, Key::Click(6), Key::Char('q')]
+            [Key::Left, Key::WheelDown, Key::Click(2, 6), Key::Char('q')]
         );
         assert_eq!(keys("ä\x7f".as_bytes()), [Key::Char('ä'), Key::Backspace]);
     }

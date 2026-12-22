@@ -18,6 +18,7 @@ other = #8c8c8c
 zram = #8d6fd6
 kernel = #6e6e6e
 unassigned = #9c5a78
+mark = #686868
 cached = #5f4f94
 memory = #b583f5 #9a68e8 #7655b8
 disks = #4fbf67 #7cc95f #b9d458

@@ -1,6 +1,6 @@
 //! How the list looks: one line per app or process, the same columns for both.
 use super::{Context, rate};
-use crate::canvas::{Canvas, width};
+use crate::canvas::{Canvas, Click, width};
 use crate::theme::{Rgb, Theme, ramp};
 
 pub const USED: usize = 0;
@@ -167,7 +167,6 @@ pub fn draw(
     right: &str,
     sort: usize,
     rows: &[Row],
-    selected: Option<&str>,
     around: &Around,
     top: &Top,
 ) {
@@ -196,11 +195,13 @@ pub fn draw(
         let name = if sorted { format!("{name} ▼") } else { name.to_string() };
         let color = t.columns.map_or(if sorted { t.main[0] } else { t.label }, |c| c[column]);
         if p.bar > 0 {
+            c.click((p.x, y + 1, p.end - p.x, 1), Click::Sort(column));
             c.put(p.x, y + 1, &name, color, sorted);
             if width(&name) + width(unit) < p.end - p.x {
                 c.right(p.end, y + 1, unit, t.dim, false);
             }
         } else {
+            c.click((p.end - width(&name), y + 1, width(&name), 1), Click::Sort(column));
             c.right(p.end, y + 1, &name, color, sorted);
             if column == WRITE {
                 c.put(p.end + 1, y + 1, unit, t.dim, false);
@@ -209,21 +210,16 @@ pub fn draw(
     }
     let mut line = y + 2;
     for row in rows {
-        let on = selected == Some(row.key.as_str());
-        if on {
-            c.fill(left + 1, line, w - 2, 1, t.main[1].mix(t.panel, 0.62));
-        } else if (line - y) % 2 == 1 {
+        if (line - y) % 2 == 1 {
             c.fill(left + 1, line, w - 2, 1, t.row);
         }
         let ink = match row {
             r if r.pid == "ended" => t.dim,
-            r if r.strong || on => t.text,
+            r if r.strong => t.text,
             r => t.text.mix(t.label, if r.child { 0.7 } else { 0.35 }),
         };
         one(c, t, row, &places, left, line, names, ink, Some(top));
-        if on {
-            c.right(left + 2 + names, line, &row.pid, t.text, false);
-        }
+        c.markable(line_name(&row.key), (left + 1, line, w - 2, 1));
         line += 1;
     }
     // The lines below stay at the bottom, however many apps there are.
@@ -238,12 +234,16 @@ pub fn draw(
             continue;
         }
         one(c, t, row, &places, left, line, names, t.label, None);
+        // Its number of apps changes, so the name alone would not do.
+        let name = if line == y + h - 3 - fixed.len() as i32 { "the rest" } else { &row.name };
+        c.markable(name, (left + 1, line, w - 2, 1));
         line += 1;
     }
     for i in 1..w - 1 {
         c.fill(left + i, line, 1, 1, ramp(&t.main, f64::from(i) / f64::from(w)).mix(t.panel, 0.5));
     }
     c.put(left + 4, line, &total.name, t.text, true);
+    c.markable("total", (left + 1, line, w - 2, 1));
     for p in &places {
         if let Some(column) = p.column {
             let value = total.values[column].map_or("—".into(), |v| text(column, v, false));
@@ -268,7 +268,7 @@ fn one(c: &mut Canvas, t: &Theme, row: &Row, places: &[Place], left: i32, y: i32
     for p in places {
         let Some(column) = p.column else {
             if let Some(values) = &row.spark {
-                let color = |share: f64| t.columns.map_or(row.color, |c| c[CPU]).mix(t.panel, share);
+                let color = |share: f64| t.soft(t.columns.map_or(row.color, |c| c[CPU]), share);
                 let top = top.map_or(1.0, |t| t.spark);
                 c.graph(p.x, y, p.bar, 1, values, top, &[color(0.2), color(0.0)], color(0.6));
             }
@@ -276,7 +276,7 @@ fn one(c: &mut Canvas, t: &Theme, row: &Row, places: &[Place], left: i32, y: i32
         };
         let value = row.values[column];
         if let (Some(top), true) = (top, p.bar > 0) {
-            let color = t.columns.map_or(row.color, |c| if row.child { c[column].mix(t.panel, 0.3) } else { c[column] });
+            let color = t.columns.map_or(row.color, |c| if row.child { t.soft(c[column], 0.3) } else { c[column] });
             c.bar(t, p.x, y, p.bar, value.unwrap_or(0.0) / top.values[column], color);
         }
         let text = value.map_or("—".to_string(), |v| text(column, v, row.process || column == GPU));
@@ -285,11 +285,20 @@ fn one(c: &mut Canvas, t: &Theme, row: &Row, places: &[Place], left: i32, y: i32
     }
 }
 
+/// The name a line of the list is marked with.
+pub fn line_name(key: &str) -> String {
+    format!("line {key}")
+}
+
 /// Shows on the right border which part of the list is on the screen.
 pub fn scrollbar(c: &mut Canvas, t: &Theme, area: (i32, i32, i32, i32), room: usize, scroll: usize, lines: usize) {
     let part = |n: usize| (n * room) as f64 / lines as f64;
     let size = (part(room).round() as i32).max(1);
     let from = (part(scroll).round() as i32).min(room as i32 - size);
+    for i in 0..room {
+        let to = (i * lines / room).saturating_sub(room / 2);
+        c.click((area.0 + area.2 - 1, area.1 + 2 + i as i32, 1, 1), Click::Scroll(to));
+    }
     for i in 0..size {
         c.dot(area.0 + area.2 - 1, area.1 + 2 + from + i, '┃', t.text, None);
     }

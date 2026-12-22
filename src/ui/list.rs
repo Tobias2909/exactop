@@ -29,8 +29,8 @@ pub struct List {
     order: Vec<Row>,
     arranged: Option<Instant>,
     page: usize,
-    /// Where the lines are on the screen, for the mouse.
-    shown: (i32, Vec<String>),
+    /// The first line on the screen.
+    first: Option<String>,
     /// Whether equal programs share a line, and the apps where it is the other way round.
     folded: bool,
     turned: HashSet<String>,
@@ -71,8 +71,15 @@ impl List {
         self.selected.as_deref().or(self.order.first().map(|r| r.key.as_str()))
     }
 
-    pub fn at(&self, line: i32) -> Option<&str> {
-        usize::try_from(line - self.shown.0).ok().and_then(|i| self.shown.1.get(i)).map(String::as_str)
+    /// Selects a line that is on the screen, or nothing.
+    pub fn select(&mut self, key: Option<String>) {
+        self.selected = key;
+        self.follow = false;
+    }
+
+    pub fn scroll_to(&mut self, line: usize) {
+        self.scroll = line;
+        self.follow = false;
     }
 
     pub fn is_folded(&self, app: &str) -> bool {
@@ -114,7 +121,7 @@ impl List {
         let page = self.page as i64;
         match key {
             Key::Up | Key::Down if self.selected.is_none() => {
-                self.selected = self.shown.1.first().cloned();
+                self.selected = self.first.clone();
                 self.follow = true;
             }
             Key::Up => self.step(-1),
@@ -126,11 +133,6 @@ impl List {
             Key::WheelUp | Key::WheelDown => {
                 self.follow = false;
                 self.scroll = if key == Key::WheelUp { self.scroll.saturating_sub(3) } else { self.scroll + 3 };
-            }
-            Key::Click(line) => {
-                if let Some(key) = self.at(line).map(String::from) {
-                    self.selected = Some(key);
-                }
             }
             Key::Left => self.fold(true),
             Key::Right => self.fold(false),
@@ -239,10 +241,10 @@ impl List {
         } else {
             format!("only names with \"{}\"", self.filter)
         };
-        table::draw(c, x, area, &right, self.sort, &shown, self.selected.as_deref(), &around, &top);
+        table::draw(c, x, area, &right, self.sort, &shown, &around, &top);
         if end > 0 {
             table::scrollbar(c, x.t, area, room, self.scroll, lines.len());
         }
-        self.shown = (area.1 + 2, shown.into_iter().map(|r| r.key).collect());
+        self.first = shown.into_iter().next().map(|r| r.key);
     }
 }

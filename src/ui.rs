@@ -3,7 +3,7 @@ mod list;
 mod panels;
 mod table;
 
-use crate::canvas::{Canvas, width};
+use crate::canvas::{Canvas, Click, Spot, clicked, width};
 use crate::collect::{Places, ProcessUse, Update};
 use crate::config::Config;
 use crate::frame::{App, Cause, Frame, Rate};
@@ -55,11 +55,18 @@ pub struct Ui {
     help: bool,
     typing: bool,
     list: List,
+    /// What was clicked outside of the list. Only one thing is marked at a time.
+    mark: Option<String>,
+    last_click: Option<(String, Instant)>,
+    spots: Vec<Spot>,
     /// Whether an app was opened from the list of all processes.
     from_all: bool,
     colors: HashMap<String, usize>,
     colored: Option<Instant>,
 }
+
+/// Two clicks within this time open an app.
+const DOUBLE: Duration = Duration::from_millis(400);
 
 const SMALLEST: (i32, i32) = (110, 32);
 
@@ -112,6 +119,9 @@ impl Ui {
             help: false,
             typing: false,
             list: List::default(),
+            mark: None,
+            last_click: None,
+            spots: Vec::new(),
             from_all: false,
             colors: HashMap::new(),
             colored: None,
@@ -143,6 +153,52 @@ impl Ui {
         }
     }
 
+    /// What a click at this place would do.
+    pub fn at(&self, x: i32, y: i32) -> Option<&Click> {
+        clicked(&self.spots, x, y)
+    }
+
+    fn click(&mut self, x: i32, y: i32, view: Option<&View>) -> Action {
+        let last = self.last_click.take();
+        match self.at(x, y).cloned() {
+            Some(Click::Press(key)) => return self.key(key, view),
+            Some(Click::Sort(column)) => {
+                self.list.sort = column;
+                self.list.sort_again();
+            }
+            Some(Click::Scroll(line)) => self.list.scroll_to(line),
+            Some(Click::Mark(name)) => {
+                let line = name.strip_prefix(&table::line_name("")).map(String::from);
+                if last.is_some_and(|(n, at)| n == name && at.elapsed() < DOUBLE)
+                    && let (Some(key), Mode::Apps | Mode::Processes) = (&line, &self.mode)
+                {
+                    self.go(Mode::App(list::app_of(key).to_string()));
+                    return Action::Nothing;
+                }
+                self.last_click = Some((name.clone(), Instant::now()));
+                let again = self.marked().as_ref() == Some(&name);
+                self.unmark();
+                match line {
+                    _ if again => {}
+                    Some(key) => self.list.select(Some(key)),
+                    None => self.mark = Some(name),
+                }
+            }
+            None => self.unmark(),
+        }
+        Action::Nothing
+    }
+
+    /// The name of what is marked, in the list or elsewhere.
+    fn marked(&self) -> Option<String> {
+        self.mark.clone().or(self.list.selected.as_deref().map(table::line_name))
+    }
+
+    fn unmark(&mut self) {
+        self.mark = None;
+        self.list.select(None);
+    }
+
     pub fn key(&mut self, key: Key, view: Option<&View>) -> Action {
         self.problem = None;
         if key == Key::Quit {
@@ -153,6 +209,12 @@ impl Ui {
                 Key::Char(c) => self.list.search(|text| text.push(c)),
                 Key::Backspace => self.list.search(|text| _ = text.pop()),
                 Key::Enter | Key::Down => self.typing = false,
+                Key::Click(x, y) => {
+                    if !matches!(self.at(x, y), Some(Click::Press(_))) {
+                        self.typing = false;
+                    }
+                    return self.click(x, y, view);
+                }
                 Key::Esc => {
                     self.list.search(String::clear);
                     self.typing = false;
@@ -187,15 +249,16 @@ impl Ui {
                 }
             }
             Key::Enter => self.open(),
-            Key::Click(line) if self.list.selected.is_some() && self.list.at(line) == self.list.selected.as_deref() => {
-                self.open()
-            }
+            Key::Click(x, y) => return self.click(x, y, view),
             Key::Esc if !self.list.filter.is_empty() => self.list.search(String::clear),
-            Key::Esc if self.list.selected.is_some() && matches!(self.mode, Mode::Apps | Mode::Processes) => {
-                self.list.selected = None;
-            }
+            Key::Esc if self.marked().is_some() => self.unmark(),
             Key::Esc => self.go(if self.from_all && self.mode != Mode::Processes { Mode::Processes } else { Mode::Apps }),
-            _ if self.mode != Mode::Disks => self.list.key(key),
+            _ if self.mode != Mode::Disks => {
+                self.list.key(key);
+                if self.list.selected.is_some() {
+                    self.mark = None;
+                }
+            }
             _ => {}
         }
         Action::Nothing
@@ -245,6 +308,7 @@ impl Ui {
         let (None, Some(v)) = (&message, view) else {
             let text = message.unwrap_or_default();
             c.clip(((w - width(&text)) / 2).max(0), h / 2, &text, w, t.text, true);
+            self.spots.clear();
             return c;
         };
         if frozen.is_none() || self.colors.is_empty() {
@@ -278,6 +342,11 @@ impl Ui {
             Mode::Disks => panels::disk_details(&mut c, &x, area),
         }
         self.footer(&mut c, &t, frozen.is_some());
+        c.texts_markable();
+        if let Some(name) = self.marked() {
+            c.mark(&t, &name);
+        }
+        self.spots = std::mem::take(&mut c.spots);
         if self.help {
             help(&mut c, &t);
         }
@@ -301,23 +370,46 @@ impl Ui {
             let left = gib(m.unassigned as f64);
             let text = format!("{:.0}% of used RAM assigned   {left} GiB unassigned", x.v.frame.check.ram_assigned);
             c.right(c.w - 2, 0, &text, t.header, false);
+            let half = c.w - 2 - width(&text) + width(text.split("   ").next().unwrap_or(""));
+            c.markable("assigned", (c.w - 2 - width(&text), 0, half - (c.w - 2 - width(&text)), 1));
+            c.markable("unassigned RAM", (half + 3, 0, c.w - 5 - half, 1));
         }
     }
 
     fn footer(&self, c: &mut Canvas, t: &Theme, frozen: bool) {
         let y = c.h - 1;
+        let button = |c: &mut Canvas, x: i32, key: &str, text: &str| {
+            let end = c.put(x, y, &format!(" {key} "), t.on(t.main[1], t.ink), true);
+            c.shade(x, y, end - x, t.main[1]);
+            let last = c.put(end + 1, y, text, t.label, false);
+            let press = match key {
+                "Space" => Key::Char(' '),
+                "Enter" => Key::Enter,
+                "Esc" => Key::Esc,
+                "Tab" => Key::Tab,
+                "← →" => Key::Left,
+                _ => key.chars().next().map_or(Key::Esc, Key::Char),
+            };
+            c.click((x, y, last - x, 1), Click::Press(press));
+            if key == "← →" {
+                c.click((x + 2, y, 3, 1), Click::Press(Key::Right));
+            }
+            last
+        };
         if self.typing {
             let end = c.put(2, y, " / ", t.on(t.main[1], t.ink), true);
             c.shade(2, y, 3, t.main[1]);
             let end = c.put(end + 1, y, &self.list.filter, t.text, true);
             let end = c.put(end, y, "▏", t.main[0], false);
-            c.put(end + 3, y, "Enter keeps the search, Esc clears it", t.label, false);
+            let end = button(c, end + 3, "Enter", "keep the search");
+            button(c, end + 3, "Esc", "clear it");
             return;
         }
         let theme = if c.w >= 140 { format!("theme: {}", t.name) } else { "theme".into() };
+        let marked = self.marked().is_some() || !self.list.filter.is_empty();
         let back = match self.mode {
+            _ if marked => Some(("Esc", "clear")),
             Mode::App(_) | Mode::Disks | Mode::Processes => Some(("Esc", "back")),
-            Mode::Apps if self.list.selected.is_some() || !self.list.filter.is_empty() => Some(("Esc", "clear")),
             Mode::Apps => None,
         };
         let open = matches!(self.mode, Mode::Apps | Mode::Processes).then_some(("Enter", "open app"));
@@ -345,9 +437,7 @@ impl Ui {
         let gap = (1..=3).rev().find(|gap| long(&keys, *gap) <= c.w - 2).unwrap_or(1);
         let mut x = 2;
         for (key, text) in keys {
-            let end = c.put(x, y, &format!(" {key} "), t.on(t.main[1], t.ink), true);
-            c.shade(x, y, end - x, t.main[1]);
-            x = c.put(end + 1, y, text, t.label, false) + gap;
+            x = button(c, x, key, text) + gap;
         }
         if let Some(problem) = &self.problem {
             c.clip(x, y, problem, c.w - x - 1, t.heat[4], true);
@@ -491,7 +581,7 @@ impl Ui {
             }
             row.key = format!("{}\n{}", app.key, row.key);
             row.child = true;
-            row.color = app.color.mix(x.t.panel, 0.3);
+            row.color = x.t.soft(app.color, 0.3);
             // What is shown already may shrink a little before it goes.
             let least = if self.list.has(&row.key) { 0.5 } else { 1.0 };
             let large = LARGE.iter().any(|(column, value)| row.values[*column].unwrap_or(0.0) >= value * least);
@@ -591,7 +681,7 @@ fn process(x: &Context, p: &ProcessUse) -> Row {
 }
 
 fn help(c: &mut Canvas, t: &Theme) {
-    const TEXT: [(&str, &str); 26] = [
+    const TEXT: [(&str, &str); 28] = [
         ("used", "RAM the programs themselves occupy. Only closing them frees it."),
         ("cached", "Files the kernel keeps in RAM for speed. It drops them when RAM is needed."),
         ("swap", "Memory moved out of the way. With zram it is compressed and stays in RAM."),
@@ -610,16 +700,18 @@ fn help(c: &mut Canvas, t: &Theme) {
         ("system services", "The kernel counts their disk traffic only together."),
         ("", ""),
         ("Space", "Freeze the whole screen. Recording goes on in the background."),
+        ("mouse", "Click anything to mark it, again to unmark it. Two quick clicks open an app."),
+        ("", "Buttons and column titles can be clicked too."),
         ("↑ ↓ Enter", "Select a line and open its app. Lines stay in order while one is selected."),
         ("Page ↑ ↓, wheel", "Scroll. Hold Shift to select text with the mouse."),
         ("← →", "One line for equal programs, or one each. For the selected app or for all."),
         ("Tab", "Every single process below its app, instead of only the large programs."),
-        ("/ s", "Search by name, sort by the next column."),
+        ("/ s", "Search by name or process ID, sort by the next column."),
         ("d", "All disks with everyone who causes traffic."),
         ("t", "Next theme. Own ones go to ~/.config/exactop/themes/."),
-        ("Esc", "Back."),
+        ("Esc", "Unmark, or go back."),
     ];
-    let (w, h) = (100, TEXT.len() as i32 + 4);
+    let (w, h) = (104, TEXT.len() as i32 + 4);
     let (x, y) = ((c.w - w) / 2, (c.h - h) / 2);
     c.card(t, x, y, w, h, "Help", "any key closes this", &t.main);
     for (i, (name, text)) in TEXT.iter().enumerate() {

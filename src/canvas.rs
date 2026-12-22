@@ -1,6 +1,48 @@
 //! A grid of colored characters, the shapes drawn on it, and its way to the terminal.
+use crate::term::Key;
 use crate::theme::{Rgb, Theme, ramp};
 use std::fmt::Write;
+
+/// What a click with the mouse does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Click {
+    /// Marks everything with this name, to point it out to someone.
+    Mark(String),
+    /// The same as pressing this key.
+    Press(Key),
+    /// Sorts the list by this column.
+    Sort(usize),
+    /// Scrolls the list to this line.
+    Scroll(usize),
+}
+
+/// What something looks like while it is marked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Look {
+    Filled,
+    /// Parts of a bar keep their color.
+    Bright,
+    /// Whole panels get a heavy border.
+    Framed,
+}
+
+#[derive(Clone, Debug)]
+pub struct Spot {
+    /// Where to click: x, y, width and height.
+    area: (i32, i32, i32, i32),
+    click: Click,
+    look: Look,
+}
+
+/// What a click at this place does.
+pub fn clicked(spots: &[Spot], x: i32, y: i32) -> Option<&Click> {
+    // Smaller things are drawn on top of larger ones.
+    spots.iter().rev().find(|s| inside(s.area, x, y)).map(|s| &s.click)
+}
+
+fn inside((left, top, w, h): (i32, i32, i32, i32), x: i32, y: i32) -> bool {
+    (left..left + w).contains(&x) && (top..top + h).contains(&y)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cell {
@@ -15,6 +57,7 @@ pub struct Canvas {
     pub w: i32,
     pub h: i32,
     cells: Vec<Cell>,
+    pub spots: Vec<Spot>,
 }
 
 /// One part of a stacked bar.
@@ -65,10 +108,94 @@ fn digit(ch: char) -> [&'static str; 5] {
     }
 }
 
+fn mark(t: &Theme, cell: &mut Cell, look: Look) {
+    match look {
+        Look::Filled => {
+            cell.bg = t.mark;
+            if cell.ch.is_alphanumeric() || cell.ch.is_ascii_punctuation() || "·—°…×".contains(cell.ch) {
+                (cell.fg, cell.bold) = (t.text, true);
+            } else if cell.fg != t.track && cell.fg.contrast(t.mark) < 2.5 {
+                cell.fg = cell.fg.mix(t.text, 0.6);
+            }
+        }
+        Look::Bright => {
+            cell.bg = cell.bg.mix(if t.is_light() { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) }, 0.4);
+            if cell.ch != '▕' {
+                (cell.fg, cell.bold) = (t.on(cell.bg, t.text), true);
+            }
+        }
+        Look::Framed => {
+            let heavy = "─━│┃╭┏╮┓╰┗╯┛".chars().collect::<Vec<_>>();
+            if let Some(pair) = heavy.chunks(2).find(|pair| pair[0] == cell.ch) {
+                (cell.ch, cell.fg) = (pair[1], t.text);
+            }
+        }
+    }
+}
+
 impl Canvas {
     pub fn new(w: i32, h: i32, theme: &Theme) -> Self {
         let empty = Cell { ch: ' ', fg: theme.text, bg: theme.background, bold: false };
-        Canvas { w, h, cells: vec![empty; (w.max(0) * h.max(0)) as usize] }
+        Canvas { w, h, cells: vec![empty; (w.max(0) * h.max(0)) as usize], spots: Vec::new() }
+    }
+
+    pub fn click(&mut self, area: (i32, i32, i32, i32), click: Click) {
+        self.spots.push(Spot { area, click, look: Look::Filled });
+    }
+
+    /// Lets this area be marked under the given name.
+    pub fn markable(&mut self, name: impl Into<String>, area: (i32, i32, i32, i32)) {
+        self.click(area, Click::Mark(name.into()));
+    }
+
+    /// Every text that nothing else was said about can be marked too.
+    pub fn texts_markable(&mut self) {
+        let mut free: Vec<bool> = self.cells.iter().map(|c| !" ─│╭╮╰╯┃".contains(c.ch)).collect();
+        for (x, y, w, h) in self.spots.iter().map(|s| s.area) {
+            for j in y.max(0)..(y + h).min(self.h) {
+                for i in x.max(0)..(x + w).min(self.w) {
+                    free[(j * self.w + i) as usize] = false;
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for y in 0..self.h {
+            let filled = |x: i32| x < self.w && free[(y * self.w + x) as usize];
+            let mut x = 0;
+            while x < self.w {
+                let from = x;
+                // One space belongs to the text, two end it.
+                while filled(x) || (x > from && filled(x + 1)) {
+                    x += 1;
+                }
+                if x > from {
+                    found.push((from, y, x - from, 1));
+                }
+                x += 1;
+            }
+        }
+        for area in found {
+            self.markable(format!("text {} {}", area.0, area.1), area);
+        }
+    }
+
+    /// Makes everything with this name stand out.
+    pub fn mark(&mut self, t: &Theme, name: &str) {
+        let spots = std::mem::take(&mut self.spots);
+        for spot in spots.iter().filter(|s| matches!(&s.click, Click::Mark(n) if n == name)) {
+            let (x, y, w, h) = spot.area;
+            for j in y..y + h {
+                for i in x..x + w {
+                    if let Some(cell) = self.at(i, j) {
+                        mark(t, cell, spot.look);
+                        if i == x && cell.ch == ' ' && spot.look == Look::Filled {
+                            (cell.ch, cell.fg) = ('▌', t.text);
+                        }
+                    }
+                }
+            }
+        }
+        self.spots = spots;
     }
 
     fn at(&mut self, x: i32, y: i32) -> Option<&mut Cell> {
@@ -131,12 +258,13 @@ impl Canvas {
     }
 
     /// A panel with a border in a gradient, a title on the left and values on the right.
+    /// A click on the title marks all of it, a click on a value only the value.
     #[allow(clippy::too_many_arguments)]
     pub fn card(&mut self, t: &Theme, x: i32, y: i32, w: i32, h: i32, title: &str, right: &str, colors: &[Rgb]) {
         self.fill(x, y, w, h, t.panel);
         let color = |i: i32, j: i32| {
             let at = f64::from(i) / f64::from(w) * 0.75 + f64::from(j) / f64::from(h) * 0.25;
-            ramp(colors, at).mix(t.panel, 0.12)
+            t.soft(ramp(colors, at), 0.12)
         };
         for i in 0..w {
             for j in [0, h - 1] {
@@ -155,8 +283,18 @@ impl Canvas {
             self.dot(x + w - 1, y + j, '│', color(w, j), None);
         }
         let end = if title.is_empty() { x } else { self.put(x + 2, y, &format!(" {title} "), t.text, true) };
+        let area = (x, y, w, h);
+        for border in [(x, y, w, 1), (x, y + h - 1, w, 1), (x, y, 1, h), (x + w - 1, y, 1, h)] {
+            self.spots.push(Spot { area: border, click: Click::Mark(format!("panel {title}")), look: Look::Framed });
+        }
+        self.markable(format!("panel {title}"), (x + 2, y, end - x - 2, 1));
         if !right.is_empty() && x + w - 4 - width(right) > end {
             self.right(x + w - 2, y, &format!(" {right} "), t.label, false);
+            let mut at = x + w - 3 - width(right);
+            for (i, value) in right.split("   ").enumerate() {
+                self.markable(format!("{title} {i}"), (at, area.1, width(value), 1));
+                at += width(value) + 3;
+            }
         }
     }
 
@@ -226,15 +364,16 @@ impl Canvas {
             let color = match i {
                 _ if i >= on => t.track,
                 _ if i == on - 1 => color.mix(t.text, 0.4),
-                _ => color.mix(t.panel, 0.5).mix(color, f64::from(i + 1) / f64::from(on)),
+                _ => t.soft(color, 0.5).mix(color, f64::from(i + 1) / f64::from(on)),
             };
             self.dot(x + i, y, '━', color, None);
         }
     }
 
-    /// Parts side by side, with their names where there is room.
+    /// Parts side by side, with their names where there is room. `kind` tells the parts of
+    /// several bars apart when they are marked.
     #[allow(clippy::too_many_arguments)]
-    pub fn stack(&mut self, t: &Theme, x: i32, y: i32, w: i32, h: i32, parts: &[Part], total: f64) {
+    pub fn stack(&mut self, t: &Theme, x: i32, y: i32, w: i32, h: i32, parts: &[Part], total: f64, kind: &str) {
         self.fill(x, y, w, h, t.track);
         let (mut sum, mut from) = (0.0, 0);
         for part in parts {
@@ -244,9 +383,13 @@ impl Canvas {
             if len <= 0 {
                 continue;
             }
+            let area = (x + from, y, len, h);
+            self.spots.push(Spot { area, click: Click::Mark(format!("{kind} {}", part.name)), look: Look::Bright });
+            // Away from the color of the text, which has to stay readable.
+            let to_edge = if t.is_light() { part.color.mix(t.text, 0.3) } else { part.color.mix(t.background, 0.45) };
             for j in 0..h {
                 let shade = if h > 1 { (f64::from(j) + 0.5) / f64::from(h) } else { 0.15 };
-                self.fill(x + from, y + j, len, 1, part.color.mix(part.color.mix(t.background, 0.45), shade));
+                self.fill(x + from, y + j, len, 1, part.color.mix(to_edge, shade));
                 self.dot(x + to - 1, y + j, '▕', t.background, None);
             }
             let ink = t.on(part.color, if part.app { t.ink } else { t.text });
@@ -366,7 +509,7 @@ mod tests {
         let t = theme();
         let mut c = Canvas::new(100, 1, &t);
         let part = |value| Part { name: String::new(), value, color: t.other, label: String::new(), app: false };
-        c.stack(&t, 0, 0, 100, 1, &[part(12.4), part(12.4), part(25.2)], 100.0);
+        c.stack(&t, 0, 0, 100, 1, &[part(12.4), part(12.4), part(25.2)], 100.0, "");
         assert_eq!(c.row(0).iter().filter(|c| c.bg != t.track).count(), 50);
     }
 

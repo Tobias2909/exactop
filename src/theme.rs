@@ -68,6 +68,10 @@ pub struct Theme {
     pub kernel: Rgb,
     pub unassigned: Rgb,
     pub cached: Rgb,
+    /// Behind something that was clicked.
+    pub mark: Rgb,
+    /// For people who have trouble with weak contrast.
+    pub high_contrast: bool,
     // A theme may give every kind of hardware a color of its own. The others use `main`
     // and `cpu` for these.
     pub memory: [Rgb; 3],
@@ -82,12 +86,11 @@ pub struct Theme {
     pub columns: Option<[Rgb; 8]>,
 }
 
-const BUILT_IN: [&str; 7] = [
+const BUILT_IN: [&str; 6] = [
     include_str!("../themes/neon.theme"),
     include_str!("../themes/sunset-drive.theme"),
     include_str!("../themes/ocean.theme"),
     include_str!("../themes/gruvbox.theme"),
-    include_str!("../themes/classic.theme"),
     include_str!("../themes/classic-color.theme"),
     include_str!("../themes/paper.theme"),
 ];
@@ -102,7 +105,7 @@ impl Theme {
             colors.and_then(|c| c.try_into().ok()).ok_or(format!("\"{key}\" needs {N} colors like #12ab34"))
         }
         let one = |key: &str| many::<1>(key, get(key)?).map(|c| c[0]);
-        let background = one("background")?;
+        let (background, panel) = (one("background")?, one("panel")?);
         let (main, cpu, gpu): ([Rgb; 3], [Rgb; 3], [Rgb; 3]) =
             (many("main", get("main")?)?, many("cpu", get("cpu")?)?, many("gpu", get("gpu")?)?);
         let topics = values.contains_key("memory");
@@ -111,7 +114,7 @@ impl Theme {
         Ok(Theme {
             name: get("name")?.to_string(),
             background,
-            panel: one("panel")?,
+            panel,
             row: one("row")?,
             track: one("track")?,
             text: one("text")?,
@@ -129,6 +132,8 @@ impl Theme {
             kernel: one("kernel")?,
             unassigned: one("unassigned")?,
             cached: one("cached")?,
+            mark: if values.contains_key("mark") { one("mark")? } else { main[1].mix(panel, 0.45) },
+            high_contrast: values.get("contrast") == Some(&"high"),
             memory,
             disks,
             temperatures: own("temperatures", main)?,
@@ -164,10 +169,20 @@ impl Theme {
         (themes, problems)
     }
 
+    pub fn is_light(&self) -> bool {
+        self.panel.luminance() > 0.5
+    }
+
+    /// The color fading into the panel, less so where contrast matters.
+    pub fn soft(&self, color: Rgb, share: f64) -> Rgb {
+        color.mix(self.panel, if self.high_contrast { share * 0.25 } else { share })
+    }
+
     /// Readable text on `color`, the first choice if it is readable.
     pub fn on(&self, color: Rgb, first: Rgb) -> Rgb {
         let other = if first == self.ink { self.text } else { self.ink };
-        if first.contrast(color) >= 3.0 || first.contrast(color) > other.contrast(color) { first } else { other }
+        let least = if self.high_contrast { 7.0 } else { 3.0 };
+        if first.contrast(color) >= least || first.contrast(color) > other.contrast(color) { first } else { other }
     }
 }
 
@@ -187,9 +202,35 @@ mod tests {
                 assert!(color.contrast(t.panel) >= 2.0, "{}: {color:?} is hard to see", t.name);
                 assert!(t.on(*color, t.ink).contrast(*color) >= 3.0, "{}: no readable text on {color:?}", t.name);
             }
+            let least = if t.high_contrast { 12.0 } else { 4.5 };
+            assert!(t.text.contrast(t.mark) >= least, "{}: marked text has {:.1}", t.name, t.text.contrast(t.mark));
             for at in 0..10 {
                 assert!(t.header.contrast(ramp(&t.main, f64::from(at) / 9.0)) >= 2.5, "{}: header is hard to read", t.name);
             }
+        }
+    }
+
+    /// 7 is the strictest level of the web guidelines for text, 4.5 their usual one.
+    #[test]
+    fn paper_has_a_high_contrast() {
+        let themes = Theme::all(None).0;
+        let t = themes.iter().find(|t| t.high_contrast).expect("one theme has to have it");
+        assert_eq!(t.name, "Paper");
+        for back in [t.panel, t.row, t.background] {
+            for text in [t.text, t.label, t.dim] {
+                assert!(text.contrast(back) >= 7.0, "{text:?} on {back:?} has {:.1}", text.contrast(back));
+            }
+            let colors = [&t.main[..], &t.cpu, &t.gpu, &t.heat, &t.apps, &t.memory, &t.disks, &t.temperatures, &t.swap];
+            let single = [t.other, t.zram, t.kernel, t.unassigned, t.cached, t.fans, t.write];
+            // The background is only between the panels and below the buttons.
+            for color in colors.concat().into_iter().chain(single).filter(|_| back != t.background) {
+                assert!(color.contrast(back) >= 4.5, "{color:?} on {back:?} has {:.1}", color.contrast(back));
+                assert!(t.on(color, t.text).contrast(color) >= 4.5, "text on {color:?}");
+                assert!(color.contrast(t.mark) >= 3.0, "{color:?} while it is marked");
+            }
+        }
+        for at in 0..10 {
+            assert!(t.header.contrast(ramp(&t.main, f64::from(at) / 9.0)) >= 7.0);
         }
     }
 

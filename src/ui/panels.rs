@@ -31,7 +31,8 @@ fn part(name: &str, value: f64, color: Rgb) -> Part {
     Part { name: name.into(), value, color, label: gib(value), app: false }
 }
 
-fn legend(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, lines: i32, parts: &[Part]) {
+#[allow(clippy::too_many_arguments)]
+fn legend(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, lines: i32, parts: &[Part], kind: &str) {
     let (mut at, mut line) = (left, 0);
     for p in parts {
         let long = width(&p.name) + width(&p.label) + 3;
@@ -44,7 +45,9 @@ fn legend(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, lines: i32, pa
         }
         c.put(at, y + line, "●", p.color, false);
         let end = c.clip(at + 2, y + line, &p.name, w - width(&p.label) - 3, x.t.label, false);
-        at = c.put(end + 1, y + line, &p.label, x.t.text, true) + 2;
+        let end = c.put(end + 1, y + line, &p.label, x.t.text, true);
+        c.markable(format!("{kind} {}", p.name), (at, y + line, end - at, 1));
+        at = end + 2;
     }
 }
 
@@ -71,10 +74,13 @@ pub fn memory(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
             let end = c.digits(left + 3 + [0, 38, 74][i as usize], top, &gib(value as f64), colors);
             c.put(end + 1, top, name, t.text, true);
             c.put(end + 1, top + 1, more, t.label, false);
+            let at = left + 3 + [0, 38, 74][i as usize];
+            c.markable(name, (at - 1, top, end - at + 2 + width(name).max(width(more)), 3));
         } else {
             let at = left + 2 + i * (w - 3) / 3;
             c.digits(at, top, &gib(value as f64), colors);
             c.clip(at, top + 3, name, (w - 3) / 3 - 1, t.text, true);
+            c.markable(name, (at, top, (w - 3) / 3 - 1, 4));
         }
     }
     let extra = vec![
@@ -86,13 +92,14 @@ pub fn memory(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     let list = parts(x, w - 4, total, m.apps as f64, |a| a.used, extra);
     let bar = if tall { y + 6 } else { y + 5 };
     let high = if tall { 3 } else { 2 };
-    c.stack(t, left + 2, bar, w - 4, high, &list, total);
+    c.markable("RAM free", (left + 2, bar, w - 4, high));
+    c.stack(t, left + 2, bar, w - 4, high, &list, total, "RAM");
     if m.free as f64 / total * f64::from(w - 4) >= 6.0 {
         c.right(left + w - 3, bar, "free", t.label, true);
         c.right(left + w - 3, bar + 1, &gib(m.free as f64), t.label, false);
     }
     let text = if tall { y + 10 } else { bar + high };
-    legend(c, x, left + 2, text, w - 4, y + h - 1 - text, &list);
+    legend(c, x, left + 2, text, w - 4, y + h - 1 - text, &list, "RAM");
 }
 
 fn highest<'a>(x: &Context<'a>, value: fn(&App) -> f64) -> Option<&'a App> {
@@ -117,6 +124,7 @@ pub fn cpu(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     let graph = w - side - if w >= 106 { 8 } else { 5 };
     let values = x.v.history.last(graph * 2, |p| p.cpu);
     c.graph(left + 2, y + 2, graph, h - 3, &values, 100.0, &t.cpu_graph, t.track);
+    c.markable("CPU graph", (left + 2, y + 1, graph, h - 2));
     let caption = format!("last {} s, scale 0-100%", values.len());
     c.put(left + 2, y + 1, if width(&caption) <= graph { &caption } else { "0-100%" }, t.dim, false);
 
@@ -124,6 +132,7 @@ pub fn cpu(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     let percent = 100.0 * cpu.busy / x.threads();
     let end = c.digits(right, y + 1, &format!("{percent:.0}"), [t.cpu[0], t.cpu[2]]);
     let end = c.put(end, y + 1, "%", t.cpu[2], true) + 2;
+    c.markable("CPU load", (right - 1, y + 1, end - right, 3));
     let room = left + w - 2 - end;
     c.clip(end, y + 1, &format!("of {} cores, {} threads", cpu.cores.len(), cpu.threads()), room, t.text, true);
     if let Some(top) = highest(x, |a| a.cpu) {
@@ -153,6 +162,7 @@ fn cores(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32, cores: 
             let i = i as i32;
             let color = if *load < 0.02 { t.track } else { ramp(&t.cpu, *load) };
             c.put(left + i % (w / 2) * 2, y + i / (w / 2), "■", color, false);
+            c.markable(format!("thread {i}"), (left + i % (w / 2) * 2, y + i / (w / 2), 1, 1));
         }
         return;
     }
@@ -168,6 +178,7 @@ fn cores(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32, cores: 
     for (i, core) in cores.iter().enumerate() {
         let i = i as i32;
         let (at, line) = (left + i / h * (wide + 2), y + i % h);
+        c.markable(format!("core {i}"), (at - 1, line, (label + threads * part + clock).min(wide) + 2, 1));
         c.right(at + label - if label == 6 { 3 } else { 1 }, line, &(i + 1).to_string(), t.text, true);
         for (k, load) in core.threads.iter().enumerate() {
             let from = at + label + k as i32 * part;
@@ -195,10 +206,12 @@ pub fn gpu(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     let graph = if w >= 60 { w - 29 } else { w - 15 };
     let values = x.v.history.last(graph * 2, |p| p.gpu);
     c.graph(left + 2, y + 1, graph, if tall { 4 } else { 3 }, &values, 100.0, &t.gpu_graph, t.track);
+    c.markable("GPU graph", (left + 2, y + 1, graph, if tall { 4 } else { 3 }));
     let side = left + graph + if w >= 60 { 5 } else { 3 };
     let number = g.percent.map_or("—".to_string(), |v| v.to_string());
     let end = c.digits(side, y + 1, &number, [t.gpu[0], t.gpu[2]]);
-    c.put(end, y + 1, "%", t.gpu[2], true);
+    let end = c.put(end, y + 1, "%", t.gpu[2], true);
+    c.markable("GPU load", (side - 1, y + 1, end - side + 2, 3));
     if tall
         && w >= 60
         && let Some(top) = highest(x, |a| a.gpu)
@@ -208,14 +221,15 @@ pub fn gpu(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     let (Some(used), Some(total)) = (g.vram_used, g.vram_total) else { return };
     let (used, total) = (used as f64, total as f64);
     let line = if tall { y + 6 } else { y + 4 };
+    c.markable("VRAM", (left + 1, line, w - 2, 2));
     c.put(left + 2, line, "VRAM", t.text, true);
     c.right(left + w - 2, line, &format!("{} of {} GiB", gib(used), gib(total)), t.text, true);
     let apps: f64 = x.v.frame.apps.iter().map(|a| a.vram as f64).sum::<f64>().min(used);
     let extra =
         vec![part("unassigned", used - apps, t.unassigned), part("driver", g.vram_reserved.unwrap_or(0) as f64, t.kernel)];
     let list = parts(x, w - 4, total, apps, |a| a.vram, extra);
-    c.stack(t, left + 2, line + 1, w - 4, 1, &list, total);
-    legend(c, x, left + 2, line + 2, w - 4, y + h - 3 - line, &list);
+    c.stack(t, left + 2, line + 1, w - 4, 1, &list, total, "VRAM");
+    legend(c, x, left + 2, line + 2, w - 4, y + h - 3 - line, &list, "VRAM");
 }
 
 /// Cold is blue, hot is red. `to` is the temperature that counts as hot.
@@ -230,6 +244,8 @@ pub fn sensors(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     let wide = w >= 50;
     let middle = left + if wide { 31 } else { w / 2 + 2 };
     c.put(middle - 1, y, " Fans ", t.text, true);
+    c.markable("fans", (middle - 1, y, 6, 1));
+    c.markable("fans", (middle - 1, y + 1, left + w - middle, h - 2));
     let top = if h >= 12 { y + 2 } else { y + 1 };
     let room = (y + h - 1 - top).max(0) as usize;
 
@@ -270,6 +286,7 @@ pub fn sensors(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
         }
         let (end, text) = if wide { (left + 28, format!("{value:.0} °C")) } else { (middle - 3, format!("{value:.0}°")) };
         c.right(end, line, &text, t.text, true);
+        c.markable(format!("temperature {name}"), (left + 1, line, end - left, 1));
     }
 
     let mut fans: Vec<(String, u32)> = f.fans.iter().map(|f| (x.config.name(&f.id, &f.name), f.rpm)).collect();
@@ -288,6 +305,7 @@ pub fn sensors(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
         let end = if wide { left + w - 6 } else { left + w - 2 };
         c.right(end, line, &rpm.to_string(), t.text, true);
         c.put(end + 1, line, if wide { "rpm" } else { "" }, t.dim, false);
+        c.markable(format!("fan {name}"), (middle - 1, line, left + w - middle, 1));
     }
 }
 
@@ -372,6 +390,7 @@ pub fn disks(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
         let line = y + 2 + i as i32;
         let r = d.rate.unwrap_or_default();
         let on = r.sum() > QUIET;
+        c.markable(format!("disk {}", d.name), (left + 1, line, w - 2, 1));
         c.clip(left + 2, line, &disk_name(x, d), name, if on { t.text } else { t.label }, on);
         if place_w > 0 {
             c.right(read - 1, line, &place(x, d).chars().take(7).collect::<String>(), t.dim, false);
@@ -427,6 +446,7 @@ pub fn disk_details(c: &mut Canvas, x: &Context, area: (i32, i32, i32, i32)) {
         if i % 2 == 1 {
             c.fill(left + 1, line, w - 2, each, t.row);
         }
+        c.markable(format!("disk {}", d.name), (left + 1, line, w - 2, each));
         let r = d.rate.unwrap_or_default();
         c.clip(left + 2, line, &disk_name(x, d), 26, t.text, true);
         let points = x.v.places.get(&d.name).map_or("not mounted".into(), |p| p.join(", "));
@@ -441,7 +461,7 @@ pub fn disk_details(c: &mut Canvas, x: &Context, area: (i32, i32, i32, i32)) {
         for (name, at, is_read, value, least, color) in shows {
             let values = traffic(x, &d.name, graph * 2, is_read);
             let top = values.iter().copied().fold(least, f64::max);
-            c.graph(at, line, graph, high, &values, top, &[color.mix(t.panel, 0.35), color], t.track);
+            c.graph(at, line, graph, high, &values, top, &[t.soft(color, 0.35), color], t.track);
             c.put(at + graph + 1, line, name, color, false);
             if each >= 2 {
                 c.put(at + graph + 1, line + 1, &rate(value), if value > QUIET { t.text } else { t.dim }, true);

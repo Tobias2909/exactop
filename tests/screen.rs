@@ -1,6 +1,6 @@
 //! Checks the finished screen: that every size works and that what is shown adds up.
 use exactop::Paths;
-use exactop::canvas::Canvas;
+use exactop::canvas::{Canvas, Click};
 use exactop::collect::{Collector, ProcessUse};
 use exactop::config::Config;
 use exactop::history::History;
@@ -256,4 +256,98 @@ fn every_app_and_process_can_be_scrolled_to() {
         let missing: Vec<_> = v.processes.iter().filter(|p| tab && !seen.contains(&p.pid.to_string())).collect();
         assert!(missing.is_empty(), "{key:?}: {} of {} processes were never shown", missing.len(), v.processes.len());
     }
+}
+
+/// Where a text is on the screen.
+fn place(c: &Canvas, what: &str, from: usize) -> (i32, i32) {
+    let what: Vec<char> = what.chars().collect();
+    let found =
+        lines(c).iter().enumerate().skip(from).find_map(|(y, l)| Some((l.windows(what.len()).position(|w| w == what)?, y)));
+    let (x, y) = found.unwrap_or_else(|| panic!("no {what:?} on the screen"));
+    (x as i32, y as i32)
+}
+
+#[test]
+fn everything_on_the_screen_can_be_clicked() {
+    let v = view();
+    for keys in [&[][..], &[Key::Tab], &[Key::Enter], &[Key::Char('d')], &[Key::Char('/')]] {
+        for (w, h) in [(223, 57), (112, 33)] {
+            let mut ui = ui();
+            ui.draw(Some(&v), None, w, h);
+            keys.iter().for_each(|key| _ = ui.key(*key, Some(&v)));
+            let c = ui.draw(Some(&v), None, w, h);
+            for (y, line) in lines(&c).iter().enumerate() {
+                for (x, ch) in line.iter().enumerate() {
+                    let open = *ch != ' ' && ui.at(x as i32, y as i32).is_none();
+                    assert!(!open, "{keys:?} at {w}x{h}: {ch:?} at {x},{y} in {:?}", line.iter().collect::<String>());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_click_marks_one_thing_until_the_next_click() {
+    let v = view();
+    let mut ui = ui();
+    let plain = ui.draw(Some(&v), None, 223, 57);
+    let changed = |c: &Canvas| -> BTreeSet<i32> { (0..57).filter(|y| c.row(*y) != plain.row(*y)).collect() };
+    let disk = place(&plain, " busy ", 0).1 + 1;
+    let total = place(&plain, " Total ", 0).1;
+    // A core, a temperature, a fan, a disk, the first app, zram and the total.
+    let things = [
+        (170, place(&plain, "Core ", 0).1 + 2),
+        (75, disk + 1),
+        (100, disk + 1),
+        (130, disk + 1),
+        (10, 29),
+        (6, total - 3),
+        (6, total),
+    ];
+    for (x, y) in things {
+        ui.key(Key::Click(x, y), Some(&v));
+        let c = ui.draw(Some(&v), None, 223, 57);
+        // The last line says that Esc now clears.
+        assert_eq!(changed(&c), BTreeSet::from([y, 56]), "after a click at {x},{y}");
+        assert!(matches!(ui.at(x, y), Some(Click::Mark(_))));
+    }
+    // The same place again, or Esc, takes the mark away.
+    ui.key(Key::Click(6, total), Some(&v));
+    assert_eq!(changed(&ui.draw(Some(&v), None, 223, 57)), BTreeSet::new());
+    for (x, y) in [(10, 29), (170, 12)] {
+        ui.key(Key::Click(x, y), Some(&v));
+        ui.draw(Some(&v), None, 223, 57);
+        ui.key(Key::Esc, Some(&v));
+        assert_eq!(changed(&ui.draw(Some(&v), None, 223, 57)), BTreeSet::new());
+    }
+    // Two quick clicks open an app.
+    ui.key(Key::Click(10, 29), Some(&v));
+    ui.draw(Some(&v), None, 223, 57);
+    ui.key(Key::Click(10, 29), Some(&v));
+    place(&ui.draw(Some(&v), None, 223, 57), "shared, kernel, ended", 30);
+}
+
+#[test]
+fn buttons_and_titles_can_be_clicked() {
+    let v = view();
+    let mut ui = ui();
+    let mut press = |what: &str| {
+        let (x, y) = place(&ui.draw(Some(&v), None, 223, 57), what, 27);
+        let action = ui.key(Key::Click(x + 1, y), Some(&v));
+        (action, lines(&ui.draw(Some(&v), None, 223, 57)).iter().map(|l| l.iter().collect::<String>()).collect::<Vec<_>>())
+    };
+    let has = |lines: &[String], what: &str| lines.iter().any(|l| l.contains(what));
+    assert!(has(&press(" Tab ").1, " All processes "));
+    assert!(has(&press(" Tab ").1, " Apps "));
+    assert!(has(&press(" d ").1, " Disks and who uses them "));
+    assert!(has(&press(" Esc ").1, " Apps "));
+    assert!(has(&press("swap").1, "swap ▼"));
+    assert!(has(&press("CPU  ").1, "CPU ▼"));
+    assert!(has(&press(" / ").1, "keep the search"));
+    assert!(!has(&press(" Esc ").1, "keep the search"));
+    assert!(has(&press(" ? ").1, " Help "));
+    // The help covers the rest, so a click anywhere only closes it.
+    assert!(!has(&press("Unmark, or go back").1, " Help "));
+    assert_eq!(press(" Space ").0, Action::Freeze);
+    assert_eq!(press(" q ").0, Action::Quit);
 }
