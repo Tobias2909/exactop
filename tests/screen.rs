@@ -322,11 +322,16 @@ fn unknown_and_small_values_say_so() {
         }
     }
 
-    // Without zram there is no line for it.
-    v.frame.mem.as_mut().unwrap().zram = gib;
-    assert!(text(&mut ui(), &v).iter().any(|l| l.contains("● zram ")));
-    v.frame.mem.as_mut().unwrap().zram = 0;
-    assert!(!text(&mut ui(), &v).iter().any(|l| l.contains("● zram ")));
+    // Compressed swap has a line, but only the kind there is.
+    let has = |v: &View, what: &str| {
+        lines(&ui().draw(Some(v), None, 223, 57)).iter().any(|l| l.iter().collect::<String>().contains(what))
+    };
+    for (zram, zswap) in [(gib, 0), (0, gib), (0, 0)] {
+        let m = v.frame.mem.as_mut().unwrap();
+        (m.zram, m.zswap, m.zswapped, m.swap_used) = (zram, zswap, zswap * 3, 5 * gib);
+        assert_eq!((has(&v, "● zram  "), has(&v, "● zswap  ")), (zram > 0, zswap > 0));
+        assert_eq!((has(&v, "3.0 GiB in zswap"), has(&v, "2.0 GiB on disk")), (zswap > 0, zswap > 0));
+    }
 }
 
 /// Where a text is on the screen.

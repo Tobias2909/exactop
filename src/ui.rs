@@ -586,8 +586,11 @@ impl Ui {
         gone.values[CPU] = Some(100.0 * f.cpu.by_closed / x.threads());
         gone.values[READ] = Some(closed.read);
         gone.values[WRITE] = Some(closed.write);
-        let mut zram = Row::line("zram", t.zram);
-        zram.values[USED] = Some(mem.zram as f64);
+        let compressed = [("zram", mem.zram), ("zswap", mem.zswap)].into_iter().filter(|(_, ram)| *ram > 0).map(|(name, ram)| {
+            let mut row = Row::line(name, t.zram);
+            row.values[USED] = Some(ram as f64);
+            row
+        });
         let mut kernel = Row::line("kernel", t.kernel);
         kernel.values[USED] = Some((mem.kernel + mem.huge) as f64);
         kernel.values[CPU] = Some(100.0 * f.cpu.by_kernel / x.threads());
@@ -615,9 +618,9 @@ impl Ui {
         ];
         let title = if all { "All processes" } else { "Apps" };
         let has_driver = mem.graphics > 0 || !f.gpus.is_empty();
-        let zram = (mem.zram > 0).then_some(zram);
         let fixed = if area.3 >= 16 {
-            [Some(gone), zram, Some(kernel), has_driver.then_some(driver), Some(open)].into_iter().flatten().collect()
+            let driver = has_driver.then_some(driver);
+            [gone].into_iter().chain(compressed).chain([kernel]).chain(driver).chain([open]).collect()
         } else {
             // In a small window every line counts.
             rest.values = gone.values;
@@ -626,7 +629,7 @@ impl Ui {
                 kernel.values[USED] = kernel.values[USED].zip(driver.values[USED]).map(|(a, b)| a + b);
                 kernel.partly = driver.partly;
             }
-            zram.into_iter().chain([kernel, open]).collect()
+            compressed.chain([kernel, open]).collect()
         };
         let around = Around { title, wide: all, rest, fixed, total };
         self.list.draw(c, x, area, frozen, groups, around);
@@ -865,8 +868,8 @@ fn help(c: &mut Canvas, t: &Theme) {
     const TEXT: [(&str, &str); 31] = [
         ("used", "RAM the programs themselves occupy. Only closing them frees it."),
         ("cached", "Files the kernel keeps in RAM for speed. It drops them when RAM is needed."),
-        ("swap", "Memory moved out of the way. With zram it is compressed and stays in RAM."),
-        ("zram", "The RAM that compressed swap takes. It is part of \"used\"."),
+        ("swap", "Memory moved out of the way. In zram and zswap it is compressed and stays in RAM."),
+        ("zram, zswap", "The RAM that compressed swap takes. It is part of \"used\"."),
         ("closed apps", "What programs left behind that have ended. Mostly files kept in RAM."),
         ("kernel", "RAM and CPU time of the kernel that belong to no app."),
         ("graphics driver", "RAM it takes for the programs that use the graphics card."),

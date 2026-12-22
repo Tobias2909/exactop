@@ -25,10 +25,11 @@ fn print(frame: &Frame, mounts: &std::collections::BTreeMap<String, Vec<String>>
         writeln!(out, "RAM   {} GiB = used {} + cached {} + free {}", gib(m.total), gib(m.used), gib(m.cached), gib(m.free))?;
         writeln!(
             out,
-            "      used = apps {} (closed ones {}) + zram {} + huge pages {} + kernel {} + graphics driver {}{} + unassigned {}",
+            "      used = apps {} (closed ones {}) + zram {} + zswap {} + huge pages {} + kernel {} + graphics driver {}{} + unassigned {}",
             gib(m.apps),
             gib(frame.closed_used),
             gib(m.zram),
+            gib(m.zswap),
             gib(m.huge),
             gib(m.kernel),
             if m.graphics_guessed { "~" } else { "" },

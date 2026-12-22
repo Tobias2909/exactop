@@ -79,7 +79,7 @@ impl Part {
     pub fn mark(&self, kind: &str) -> String {
         match (&self.app, self.name.as_str()) {
             (Some(key), _) => app_name(key),
-            (None, "zram" | "kernel" | "graphics driver" | "unassigned") => self.name.clone(),
+            (None, "zram" | "zswap" | "kernel" | "graphics driver" | "unassigned") => self.name.clone(),
             (None, name) => format!("{kind} {name}"),
         }
     }

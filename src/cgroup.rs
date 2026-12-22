@@ -8,7 +8,8 @@ use std::path::PathBuf;
 
 #[derive(Clone, Debug, Default)]
 pub struct GroupMem {
-    /// Everything charged to the group, exact at the moment of reading.
+    /// Everything charged to the group, exact at the moment of reading. Only the RAM that zswap
+    /// takes for its swapped memory is left out, because it is shown on its own like zram.
     pub current: u64,
     /// File contents the kernel can drop. May lag a little on small changes.
     pub cached: u64,
@@ -66,11 +67,16 @@ pub fn read_memory(paths: &Paths, groups: &mut [Group]) {
         group.mem = (|| {
             let current = parse::read_u64(dir.join("memory.current"))?;
             let stat = parse::read(dir.join("memory.stat"))?;
-            // "file" contains shared memory, which cannot be dropped.
-            let cached = parse::value(&stat, "file")?.saturating_sub(parse::value(&stat, "shmem")?);
-            Some(GroupMem { current, cached: cached.min(current), swap: parse::read_u64(dir.join("memory.swap.current")) })
+            memory(current, &stat, parse::read_u64(dir.join("memory.swap.current")))
         })();
     }
+}
+
+fn memory(current: u64, stat: &str, swap: Option<u64>) -> Option<GroupMem> {
+    let current = current.saturating_sub(parse::value(stat, "zswap").unwrap_or(0));
+    // "file" contains shared memory, which cannot be dropped.
+    let cached = parse::value(stat, "file")?.saturating_sub(parse::value(stat, "shmem")?);
+    Some(GroupMem { current, cached: cached.min(current), swap })
 }
 
 pub fn read_cpu(paths: &Paths, groups: &mut [Group]) {
@@ -86,5 +92,19 @@ pub fn read_io(paths: &Paths, groups: &mut [Group]) {
     for group in groups {
         let text = parse::read(base.join(group.path.trim_start_matches('/')).join("io.stat"));
         group.io = text.map(|t| Timed::now(parse::io_stat(&t)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zswap_does_not_count_for_the_app() {
+        let stat = "anon 500\nfile 300\nshmem 100\nzswap 150\nzswapped 450\n";
+        let mem = memory(1000, stat, Some(600)).unwrap();
+        assert_eq!((mem.current, mem.cached, mem.swap), (850, 200, Some(600)));
+        // Kernels without zswap do not have the lines.
+        assert_eq!(memory(1000, "file 300\nshmem 100\n", None).unwrap().current, 1000);
     }
 }

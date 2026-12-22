@@ -75,11 +75,16 @@ pub fn memory(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     };
     let total = m.total as f64;
     block(c, t, (left, y, w, h), "1 Memory", &format!("{} GiB total   {} GiB free", gib(total), gib(m.free as f64)), &t.memory);
-    let zram = format!("{} GiB as zram", gib(m.zram as f64));
+    let inside = |ram: u64, text: &str| if ram > 0 { format!("{} GiB {text}", gib(ram as f64)) } else { String::new() };
+    // With zswap a part of the swap is still in RAM and the rest is not.
+    let (first, second) = match m.zswap {
+        0 => (inside(m.zram, "as zram"), String::new()),
+        _ => (inside(m.zswapped, "in zswap"), inside(m.swap_used - m.zswapped, if m.zram > 0 { "elsewhere" } else { "on disk" })),
+    };
     let big = [
-        (m.used, "GiB used", "by apps and system", [t.memory[0], t.memory[1]]),
-        (m.cached, "GiB cached", "can be freed", [t.memory[2].mix(t.text, 0.35), t.memory[2]]),
-        (m.swap_used, "GiB in swap", if m.zram > 0 { zram.as_str() } else { "" }, [t.swap[0], t.swap[1]]),
+        (m.used, "GiB used", ["by apps and system", ""], [t.memory[0], t.memory[1]]),
+        (m.cached, "GiB cached", ["can be freed", ""], [t.memory[2].mix(t.text, 0.35), t.memory[2]]),
+        (m.swap_used, "GiB in swap", [&first, &second], [t.swap[0], t.swap[1]]),
     ];
     let wide = w >= 106;
     let tall = h >= 14;
@@ -91,8 +96,10 @@ pub fn memory(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
             let at = places[i as usize];
             let end = c.digits(at, top, &gib(value as f64), colors);
             c.put(end + 1, top, name, t.text, true);
-            c.put(end + 1, top + 1, more, t.label, false);
-            c.markable(name, (at - 1, top, end - at + 2 + width(name).max(width(more)), 3));
+            for (line, text) in (top + 1..).zip(more) {
+                c.clip(end + 1, line, text, left + w - 2 - end, t.label, false);
+            }
+            c.markable(name, (at - 1, top, end - at + 2 + width(name).max(width(more[0])), 3));
         } else {
             let at = left + 2 + i * (w - 3) / 3;
             c.digits(at, top, &gib(value as f64), colors);
@@ -106,6 +113,7 @@ pub fn memory(c: &mut Canvas, x: &Context, left: i32, y: i32, w: i32, h: i32) {
     }
     let extra = vec![
         part("zram", m.zram as f64, t.zram),
+        part("zswap", m.zswap as f64, t.zram),
         part("kernel", (m.kernel + m.huge) as f64, t.kernel),
         driver,
         part("unassigned", m.unassigned as f64, t.unassigned),
